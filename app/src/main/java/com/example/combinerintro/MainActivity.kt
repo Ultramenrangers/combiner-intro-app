@@ -24,6 +24,8 @@ import com.arthenica.ffmpegkit.FFmpegKit
 import com.arthenica.ffmpegkit.ReturnCode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -154,6 +156,7 @@ fun CombinerScreen() {
     var muteMainAudio by remember { mutableStateOf(true) }
     var keepIntroAudio by remember { mutableStateOf(true) }
     var introVolume by remember { mutableStateOf(1f) }
+    var exportJob by remember { mutableStateOf<Job?>(null) }
     var showResultDialog by remember { mutableStateOf(false) }
     var dialogTitle by remember { mutableStateOf("") }
     var dialogMessage by remember { mutableStateOf("") }
@@ -315,7 +318,7 @@ fun CombinerScreen() {
                 isProcessing = true
                 status = "Memproses..."
 
-                scope.launch {
+                exportJob = scope.launch {
                     try {
                         val timestamp = java.text.SimpleDateFormat(
                             "yyyyMMdd_HHmmss",
@@ -359,6 +362,10 @@ fun CombinerScreen() {
 
                         showResultDialog = true
 
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        isProcessing = false
+                        status = "Export dibatalkan"
+                        throw e
                     } catch (e: Throwable) {
                         isProcessing = false
                         status = "ERROR: ${e.javaClass.simpleName}: ${e.message}\n\n${e.stackTraceToString().take(1000)}"
@@ -376,6 +383,11 @@ fun CombinerScreen() {
 
         if (isProcessing) {
             CircularProgressIndicator(modifier = Modifier.align(Alignment.CenterHorizontally))
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedButton(onClick = {
+                exportJob?.cancel()
+                com.arthenica.ffmpegkit.FFmpegKit.cancel()
+            }) { Text("Batalkan Export") }
         }
 
         Text(status, style = MaterialTheme.typography.bodySmall)
@@ -429,7 +441,7 @@ private suspend fun processVideos(
     val durLagu = getDurationSeconds(songGabungan)
 
     val audioFinal = File(cacheDir, "audio_final.m4a")
-    if (keepIntroAudio) {
+    if (keepIntroAudio && hasAudioTrack(context, introFile)) {
         onStatus("Menyiapkan audio Intro (dipertahankan)...")
         val introAudio = File(cacheDir, "intro_audio.m4a")
         if (!runFFmpeg("-i \"${introFile.absolutePath}\" -vn -filter:a \"volume=${introVolume}\" -c:a aac \"${introAudio.absolutePath}\" -y")) return null
@@ -491,6 +503,16 @@ private fun saveVideoToGallery(context: Context, sourceFile: File, displayName: 
         resolver.update(uri, values, null, null)
     }
     return uri
+}
+
+private fun hasAudioTrack(context: android.content.Context, file: java.io.File): Boolean {
+    return try {
+        val retriever = MediaMetadataRetriever()
+        retriever.setDataSource(file.absolutePath)
+        val hasAudio = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO)
+        retriever.release()
+        hasAudio == "yes"
+    } catch (e: Exception) { false }
 }
 
 private suspend fun runFFmpeg(command: String): Boolean {
