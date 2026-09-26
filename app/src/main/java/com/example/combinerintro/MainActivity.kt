@@ -1,0 +1,366 @@
+package com.example.combinerintro
+
+import android.content.Context
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.arthenica.ffmpegkit.FFmpegKit
+import com.arthenica.ffmpegkit.ReturnCode
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+import kotlin.coroutines.resumeWithException
+import android.content.ContentValues
+import android.os.Build
+import android.provider.MediaStore
+
+// Warna senada tema kuning-gelap (gaya Combiner Pro), tapi identitas visual sendiri
+private val AppYellow = Color(0xFFFFC107)
+private val AppBackground = Color(0xFF121212)
+private val AppSurface = Color(0xFF1E1E1E)
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            MaterialTheme(
+                colorScheme = darkColorScheme(
+                    primary = AppYellow,
+                    onPrimary = Color.Black,
+                    background = AppBackground,
+                    surface = AppSurface
+                )
+            ) {
+                Surface(modifier = Modifier.fillMaxSize()) {
+                    CombinerScreen()
+                }
+            }
+        }
+    }
+}
+
+private fun copyUriToFile(context: Context, uri: Uri, targetName: String): File {
+    val target = File(context.cacheDir, targetName)
+    val input = context.contentResolver.openInputStream(uri)
+        ?: throw java.io.IOException("Tidak bisa membuka file: $uri (izin akses mungkin hilang, coba pilih ulang filenya)")
+    input.use { inp ->
+        FileOutputStream(target).use { output -> inp.copyTo(output) }
+    }
+    if (target.exists().not() || target.length() == 0L) {
+        throw java.io.IOException("Hasil copy file kosong: $targetName")
+    }
+    return target
+}
+
+private fun getDurationSeconds(file: File): Double {
+    val retriever = MediaMetadataRetriever()
+    return try {
+        retriever.setDataSource(file.absolutePath)
+        val ms = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+        (ms?.toLongOrNull() ?: 0L) / 1000.0
+    } finally {
+        retriever.release()
+    }
+}
+
+enum class Quality(val label: String, val crf: Int) {
+    HIGH("High Quality", 18),
+    BALANCED("Balanced", 23),
+    SMALL("Small Size", 30)
+}
+
+@Composable
+fun SectionCard(title: String, content: @Composable ColumnScope.() -> Unit) {
+    OutlinedCard(
+        modifier = Modifier.fillMaxWidth(),
+        border = CardDefaults.outlinedCardBorder(),
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(modifier = Modifier.width(4.dp).height(18.dp).background(MaterialTheme.colorScheme.primary))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            }
+            content()
+        }
+    }
+}
+
+@Composable
+fun FilePickRow(label: String, fileCount: Int, onTambah: () -> Unit, onKosongkan: () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(label, style = MaterialTheme.typography.bodyMedium)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = onTambah) { Text("Tambah") }
+            OutlinedButton(onClick = onKosongkan) { Text("Kosongkan") }
+        }
+        Text(
+            if (fileCount == 0) "Belum ada file" else "$fileCount file dipilih",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+        )
+    }
+}
+
+@Composable
+fun CombinerScreen() {
+    val context = LocalContext.current
+
+    var introUri by remember { mutableStateOf<Uri?>(null) }
+    var mainUri by remember { mutableStateOf<Uri?>(null) }
+    var songUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
+
+    var muteMainAudio by remember { mutableStateOf(true) }
+    var keepIntroAudio by remember { mutableStateOf(true) }
+    var quality by remember { mutableStateOf(Quality.BALANCED) }
+    var outputName by remember { mutableStateOf("") }
+
+    var status by remember { mutableStateOf("Isi semua bagian di atas lalu tekan Export") }
+    var isProcessing by remember { mutableStateOf(false) }
+
+    val scope = rememberCoroutineScope()
+
+    val pickIntro = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let { introUri = it } }
+    val pickMain = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let { mainUri = it } }
+    val pickSongs = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { if (it.isNotEmpty()) songUris = it }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Text("Combiner Intro", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Text("Intro + Loop Utama + Lagu", style = MaterialTheme.typography.bodySmall)
+
+        SectionCard("Video") {
+            FilePickRow(
+                "Video Intro (diputar sekali di awal)",
+                if (introUri != null) 1 else 0,
+                onTambah = { pickIntro.launch(arrayOf("video/*")) },
+                onKosongkan = { introUri = null }
+            )
+            Divider()
+            FilePickRow(
+                "Video Utama (di-loop sampai lagu habis)",
+                if (mainUri != null) 1 else 0,
+                onTambah = { pickMain.launch(arrayOf("video/*")) },
+                onKosongkan = { mainUri = null }
+            )
+        }
+
+        SectionCard("Audio pengganti") {
+            FilePickRow(
+                "Lagu (boleh pilih lebih dari satu, akan disambung urut)",
+                songUris.size,
+                onTambah = { pickSongs.launch(arrayOf("audio/*")) },
+                onKosongkan = { songUris = emptyList() }
+            )
+        }
+
+        SectionCard("Pengaturan Export") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Mute audio asli Video Utama")
+                Checkbox(checked = muteMainAudio, onCheckedChange = { muteMainAudio = it })
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Pertahankan audio asli Video Intro")
+                Checkbox(checked = keepIntroAudio, onCheckedChange = { keepIntroAudio = it })
+            }
+
+            Text("Kualitas Export", style = MaterialTheme.typography.bodyMedium)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Quality.entries.forEach { q ->
+                    FilterChip(selected = quality == q, onClick = { quality = q }, label = { Text(q.label) })
+                }
+            }
+
+            OutlinedTextField(
+                value = outputName,
+                onValueChange = { outputName = it },
+                label = { Text("Nama file output (kosong = otomatis)") },
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
+        Button(
+            onClick = {
+                val intro = introUri; val main = mainUri
+                if (intro == null || main == null || songUris.isEmpty()) {
+                    status = "Video Intro, Video Utama, dan minimal 1 Lagu wajib diisi"
+                    return@Button
+                }
+                isProcessing = true
+                status = "Memproses..."
+                scope.launch {
+                    try {
+                        val result = withContext(Dispatchers.IO) {
+                            processVideos(
+                                context, intro, main, songUris,
+                                muteMainAudio, keepIntroAudio, quality,
+                                outputName.ifBlank { "hasil_final" }
+                            ) { statusUpdate -> status = statusUpdate }
+                        }
+                        isProcessing = false
+                        status = if (result != null) "Selesai! Tersimpan di: $result"
+                                 else "GAGAL pada tahap: $status"
+                    } catch (e: Throwable) {
+                        isProcessing = false
+                        status = "ERROR: ${e.javaClass.simpleName}: ${e.message}\n\n${e.stackTraceToString().take(1000)}"
+                    }
+                }
+            },
+            enabled = !isProcessing,
+            modifier = Modifier.fillMaxWidth().height(50.dp)
+        ) {
+            Text(if (isProcessing) "Memproses..." else "Export", style = MaterialTheme.typography.titleMedium)
+        }
+
+        if (isProcessing) {
+            CircularProgressIndicator(modifier = Modifier.align(Alignment.CenterHorizontally))
+        }
+
+        Text(status, style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+/**
+ * Alur:
+ * - Semua Lagu digabung jadi satu track audio penuh
+ * - (opsional) Audio asli Intro dipertahankan lalu disambung di depan track Lagu
+ * - Video Utama di-loop sepanjang durasi Lagu, (opsional) di-mute
+ * - Video Intro + Video Utama (looped) disambung
+ * - Video gabungan ditempel dengan audio final, di-export sesuai kualitas pilihan
+ */
+private suspend fun processVideos(
+    context: Context,
+    introUri: Uri,
+    mainUri: Uri,
+    songUriList: List<Uri>,
+    muteMainAudio: Boolean,
+    keepIntroAudio: Boolean,
+    quality: Quality,
+    outputName: String,
+    onStatus: (String) -> Unit
+): String? {
+    val cacheDir = context.cacheDir
+    val introFile = copyUriToFile(context, introUri, "intro_src.mp4")
+    val mainFile = copyUriToFile(context, mainUri, "main_src.mp4")
+    val songFiles = songUriList.mapIndexed { i, uri -> copyUriToFile(context, uri, "song_src_$i.mp3") }
+
+    onStatus("Menggabungkan ${songFiles.size} lagu...")
+    val songGabungan = File(cacheDir, "lagu_gabungan.m4a")
+    val songInputsArgs = songFiles.joinToString(" ") { "-i \"${it.absolutePath}\"" }
+    val songFilter = songFiles.indices.joinToString("") { "[$it:a]" } + "concat=n=${songFiles.size}:v=0:a=1[out]"
+    if (!runFFmpeg("$songInputsArgs -filter_complex \"$songFilter\" -map \"[out]\" -c:a aac \"${songGabungan.absolutePath}\" -y")) return null
+
+    val durLagu = getDurationSeconds(songGabungan)
+
+    val audioFinal = File(cacheDir, "audio_final.m4a")
+    if (keepIntroAudio) {
+        onStatus("Menyiapkan audio Intro (dipertahankan)...")
+        val introAudio = File(cacheDir, "intro_audio.m4a")
+        if (!runFFmpeg("-i \"${introFile.absolutePath}\" -vn -c:a aac \"${introAudio.absolutePath}\" -y")) return null
+
+        onStatus("Menggabungkan audio Intro + semua Lagu...")
+        val cmd = "-i \"${introAudio.absolutePath}\" -i \"${songGabungan.absolutePath}\" " +
+            "-filter_complex \"[0:a][1:a]concat=n=2:v=0:a=1[out]\" -map \"[out]\" \"${audioFinal.absolutePath}\" -y"
+        if (!runFFmpeg(cmd)) return null
+    } else {
+        songGabungan.copyTo(audioFinal, overwrite = true)
+    }
+
+    onStatus("Menyiapkan video Intro...")
+    val introVideo = File(cacheDir, "intro_video.mp4")
+    if (!runFFmpeg("-i \"${introFile.absolutePath}\" -an -c:v libx264 -crf ${quality.crf} -preset veryfast \"${introVideo.absolutePath}\" -y")) return null
+
+    onStatus("Meloop Video Utama (${"%.1f".format(durLagu)} detik)...")
+    val mainLooped = File(cacheDir, "utama_looped.mp4")
+    val audioFlag = if (muteMainAudio) "-an" else "-c:a aac"
+    if (!runFFmpeg("-stream_loop -1 -i \"${mainFile.absolutePath}\" -t $durLagu $audioFlag -c:v libx264 -crf ${quality.crf} -preset veryfast \"${mainLooped.absolutePath}\" -y")) return null
+
+    onStatus("Menyambung video Intro + Video Utama...")
+    val concatList = File(cacheDir, "concat_list.txt")
+    concatList.writeText("file '${introVideo.absolutePath}'\nfile '${mainLooped.absolutePath}'\n")
+    val videoGabungan = File(cacheDir, "video_gabungan.mp4")
+    if (!runFFmpeg("-f concat -safe 0 -i \"${concatList.absolutePath}\" -c copy \"${videoGabungan.absolutePath}\" -y")) return null
+
+    onStatus("Menempel audio final ke video...")
+    val tempOutput = File(cacheDir, "$outputName.mp4")
+    val cmd = "-i \"${videoGabungan.absolutePath}\" -i \"${audioFinal.absolutePath}\" " +
+        "-map 0:v:0 -map 1:a:0 -c:v copy -c:a aac -shortest \"${tempOutput.absolutePath}\" -y"
+    if (!runFFmpeg(cmd)) return null
+
+    onStatus("Menyimpan ke galeri...")
+    saveVideoToGallery(context, tempOutput, "$outputName.mp4")
+        ?: throw java.io.IOException("Gagal menyimpan video ke galeri (Movies/CombinerIntro)")
+
+    return "Movies/CombinerIntro/$outputName.mp4 (cek juga di Galeri/Gallery app)"
+}
+
+private fun saveVideoToGallery(context: Context, sourceFile: File, displayName: String): Uri? {
+    val resolver = context.contentResolver
+    val values = ContentValues().apply {
+        put(MediaStore.Video.Media.DISPLAY_NAME, displayName)
+        put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/CombinerIntro")
+            put(MediaStore.Video.Media.IS_PENDING, 1)
+        }
+    }
+    val collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+    val uri = resolver.insert(collection, values) ?: return null
+    resolver.openOutputStream(uri)?.use { out ->
+        sourceFile.inputStream().use { input -> input.copyTo(out) }
+    } ?: return null
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        values.clear()
+        values.put(MediaStore.Video.Media.IS_PENDING, 0)
+        resolver.update(uri, values, null, null)
+    }
+    return uri
+}
+
+private suspend fun runFFmpeg(command: String): Boolean {
+    return suspendCancellableCoroutine { cont ->
+        FFmpegKit.executeAsync(command) { session ->
+            val success = ReturnCode.isSuccess(session.returnCode)
+            if (!success) {
+                val logs = session.allLogsAsString.takeLast(1500)
+                if (cont.isActive) {
+                    cont.resumeWithException(java.io.IOException("FFmpeg gagal (kode ${session.returnCode}).\n\nCommand: $command\n\nLog:\n$logs"))
+                }
+                return@executeAsync
+            }
+            if (cont.isActive) cont.resume(success) {}
+        }
+    }
+}
