@@ -1,4 +1,6 @@
 package com.example.combinerintro
+import androidx.compose.ui.res.painterResource
+import androidx.compose.foundation.Image
 
 import android.content.Context
 import android.media.MediaMetadataRetriever
@@ -39,6 +41,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.TextButton
 import androidx.compose.ui.text.style.TextOverflow
 import android.provider.OpenableColumns
+import androidx.compose.foundation.shape.RoundedCornerShape
 
 // Warna senada tema kuning-gelap (gaya Combiner Pro), tapi identitas visual sendiri
 private val AppYellow = Color(0xFFFFC107)
@@ -89,6 +92,15 @@ private fun copyUriToFile(context: Context, uri: Uri, targetName: String): File 
     return target
 }
 
+private fun formatDuration(seconds: Double): String {
+    val total = seconds.toLong()
+    val h = total / 3600
+    val m = (total % 3600) / 60
+    val sec = total % 60
+    return if (h > 0) "%02d:%02d:%02d".format(h, m, sec)
+    else "%02d:%02d".format(m, sec)
+}
+
 private fun getDurationSeconds(file: File): Double {
     val retriever = MediaMetadataRetriever()
     return try {
@@ -108,14 +120,20 @@ enum class Quality(val label: String, val crf: Int) {
 
 @Composable
 fun SectionCard(title: String, content: @Composable ColumnScope.() -> Unit) {
-    OutlinedCard(
+    ElevatedCard(
         modifier = Modifier.fillMaxWidth(),
-        border = CardDefaults.outlinedCardBorder(),
+        shape = RoundedCornerShape(18.dp),
+        elevation = CardDefaults.elevatedCardElevation(defaultElevation = 4.dp)
     ) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(modifier = Modifier.width(4.dp).height(18.dp).background(MaterialTheme.colorScheme.primary))
-                Spacer(modifier = Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .width(5.dp)
+                        .height(20.dp)
+                        .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(3.dp))
+                )
+                Spacer(modifier = Modifier.width(10.dp))
                 Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             }
             content()
@@ -125,23 +143,38 @@ fun SectionCard(title: String, content: @Composable ColumnScope.() -> Unit) {
 
 @Composable
 fun FilePickRow(label: String, fileCount: Int, onTambah: () -> Unit, onKosongkan: () -> Unit, fileName: String? = null) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(label, style = MaterialTheme.typography.bodyMedium)
+    val isFilled = fileCount > 0
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = onTambah) { Text("Tambah") }
-            OutlinedButton(onClick = onKosongkan) { Text("Kosongkan") }
+            Button(onClick = onTambah, shape = RoundedCornerShape(12.dp)) { Text("+ Tambah") }
+            OutlinedButton(onClick = onKosongkan, shape = RoundedCornerShape(12.dp)) { Text("Kosongkan") }
         }
-        Text(
-            when {
-                fileCount == 0 -> "Belum ada file"
-                fileName != null -> "Dipilih: $fileName"
-                else -> "$fileCount file dipilih"
-            },
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-            maxLines = 1,
-            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    (if (isFilled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+                        .copy(alpha = if (isFilled) 0.12f else 0.06f),
+                    RoundedCornerShape(10.dp)
+                )
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(if (isFilled) "\u2713" else "\u25CB", style = MaterialTheme.typography.bodyMedium)
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                when {
+                    fileCount == 0 -> "Belum ada file"
+                    fileName != null -> "Dipilih: $fileName"
+                    else -> "$fileCount file dipilih"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f),
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+            )
+        }
     }
 }
 
@@ -152,6 +185,28 @@ fun CombinerScreen() {
     var introUri by remember { mutableStateOf<Uri?>(null) }
     var mainUri by remember { mutableStateOf<Uri?>(null) }
     var songUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    var estimatedDuration by remember { mutableStateOf(0.0) }
+
+    LaunchedEffect(introUri, songUris) {
+        estimatedDuration = withContext(Dispatchers.IO) {
+            var total = 0.0
+            introUri?.let {
+                val r = MediaMetadataRetriever()
+                try {
+                    r.setDataSource(context, it)
+                    total += (r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L) / 1000.0
+                } finally { r.release() }
+            }
+            songUris.forEach { uri ->
+                val r = MediaMetadataRetriever()
+                try {
+                    r.setDataSource(context, uri)
+                    total += (r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L) / 1000.0
+                } finally { r.release() }
+            }
+            total
+        }
+    }
 
     var muteMainAudio by remember { mutableStateOf(true) }
     var keepIntroAudio by remember { mutableStateOf(true) }
@@ -180,59 +235,185 @@ fun CombinerScreen() {
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        Text("Combiner Intro", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-        Text("Intro + Loop Utama + Lagu", style = MaterialTheme.typography.bodySmall)
+        Row(
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(12.dp)
+) {
+    Image(
+        painter = painterResource(id = R.drawable.combiner_icon),
+        contentDescription = "Nasi Rames",
+        modifier = Modifier.size(58.dp)
+    )
+    Text(
+        "Nasi Rames",
+        style = MaterialTheme.typography.headlineSmall,
+        fontWeight = FontWeight.Bold
+    )
+}
 
-        SectionCard("Video") {
-            FilePickRow(
-                "Video Intro (diputar sekali di awal)",
-                if (introUri != null) 1 else 0,
-                onTambah = { pickIntro.launch(arrayOf("video/*")) },
-                onKosongkan = { introUri = null },
-                fileName = introUri?.let { getFileDisplayName(context, it) }
-            )
-            Divider()
-            FilePickRow(
-                "Video Utama (di-loop sampai lagu habis)",
-                if (mainUri != null) 1 else 0,
-                onTambah = { pickMain.launch(arrayOf("video/*")) },
-                onKosongkan = { mainUri = null },
-                fileName = mainUri?.let { getFileDisplayName(context, it) }
-            )
+SectionCard("Video") {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Video Intro",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+
+                Text(
+                    text = introUri?.let { getFileDisplayName(context, it) }
+                        ?: "Belum ada video intro",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = { pickIntro.launch(arrayOf("video/*")) },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("+ Tambah")
+                    }
+
+                    OutlinedButton(
+                        onClick = { introUri = null },
+                        enabled = introUri != null,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Kosongkan")
+                    }
+                }
+
+                Divider()
+
+                Text(
+                    text = "Video Utama",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+
+                Text(
+                    text = mainUri?.let { getFileDisplayName(context, it) }
+                        ?: "Belum ada video utama",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = { pickMain.launch(arrayOf("video/*")) },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("+ Tambah")
+                    }
+
+                    OutlinedButton(
+                        onClick = { mainUri = null },
+                        enabled = mainUri != null,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Kosongkan")
+                    }
+                }
+            }
         }
 
         SectionCard("Audio pengganti") {
-            FilePickRow(
-                "Lagu (boleh pilih lebih dari satu, akan disambung urut)",
-                songUris.size,
-                onTambah = { pickSongs.launch(arrayOf("audio/*")) },
-                onKosongkan = { songUris = emptyList() }
-            )
-            if (songUris.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(8.dp))
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Lagu",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+
+                Text(
+                    text = "Bisa pilih beberapa lagu, urutan akan disambung",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    TextButton(onClick = { songUris = songUris.shuffled() }) {
-                        Text("\uD83D\uDD00 Acak Urutan")
+                    Button(
+                        onClick = { pickSongs.launch(arrayOf("audio/*")) },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("+ Tambah")
+                    }
+
+                    OutlinedButton(
+                        onClick = { songUris = emptyList() },
+                        enabled = songUris.isNotEmpty(),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Kosongkan")
                     }
                 }
-                Column(modifier = Modifier.fillMaxWidth()) {
+
+                if (songUris.isEmpty()) {
+                    Text(
+                        text = "○  Belum ada file",
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                MaterialTheme.colorScheme.surfaceVariant,
+                                RoundedCornerShape(12.dp)
+                            )
+                            .padding(12.dp),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            if (songUris.isNotEmpty()) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     songUris.forEachIndexed { index, uri ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 4.dp),
+                                .background(
+                                    MaterialTheme.colorScheme.surfaceVariant,
+                                    RoundedCornerShape(12.dp)
+                                )
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("${index + 1}.", modifier = Modifier.width(32.dp))
+                            Text(
+                                "${index + 1}",
+                                modifier = Modifier.width(28.dp),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+
                             Text(
                                 getFileDisplayName(context, uri),
                                 modifier = Modifier.weight(1f),
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.bodyMedium
                             )
+
                             IconButton(
                                 onClick = {
                                     if (index > 0) {
@@ -244,7 +425,10 @@ fun CombinerScreen() {
                                     }
                                 },
                                 enabled = index > 0
-                            ) { Text("\u25B2") }
+                            ) {
+                                Text("▲")
+                            }
+
                             IconButton(
                                 onClick = {
                                     if (index < songUris.size - 1) {
@@ -256,19 +440,59 @@ fun CombinerScreen() {
                                     }
                                 },
                                 enabled = index < songUris.size - 1
-                            ) { Text("\u25BC") }
+                            ) {
+                                Text("▼")
+                            }
+
                             IconButton(
                                 onClick = {
-                                    songUris = songUris.toMutableList().also { it.removeAt(index) }
+                                    songUris = songUris.toMutableList().also {
+                                        it.removeAt(index)
+                                    }
                                 }
-                            ) { Text("\u2715") }
+                            ) {
+                                Text("×")
+                            }
                         }
+                    }
+
+                    TextButton(
+                        onClick = { songUris = songUris.shuffled() },
+                        modifier = Modifier.align(Alignment.End)
+                    ) {
+                        Text("🔀 Acak Urutan")
                     }
                 }
             }
         }
 
-        SectionCard("Pengaturan Export") {
+        Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant
+                )
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "Perkiraan durasi output",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Text(
+                        formatDuration(estimatedDuration),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+
+    SectionCard("Pengaturan Export") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -297,12 +521,7 @@ fun CombinerScreen() {
                 }
             }
 
-            OutlinedTextField(
-                value = outputName,
-                onValueChange = { outputName = it },
-                label = { Text("Nama file output (kosong = otomatis)") },
-                modifier = Modifier.fillMaxWidth()
-            )
+            
         }
 
         Button(
