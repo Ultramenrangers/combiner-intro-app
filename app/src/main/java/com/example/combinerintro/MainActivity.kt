@@ -1,4 +1,10 @@
 package com.example.combinerintro
+import androidx.core.content.ContextCompat
+import androidx.core.app.ActivityCompat
+import android.content.pm.PackageManager
+import android.Manifest
+import android.content.Intent
+import android.app.Activity
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.Image
@@ -227,6 +233,11 @@ fun FilePickRow(label: String, fileCount: Int, onTambah: () -> Unit, onKosongkan
 @Composable
 fun CombinerScreen() {
     val context = LocalContext.current
+    var cacheSizeText by remember {
+        mutableStateOf(
+            formatCacheSize(context.cacheDir)
+        )
+    }
 
     var introUri by remember { mutableStateOf<Uri?>(null) }
     var mainUri by remember { mutableStateOf<Uri?>(null) }
@@ -704,7 +715,27 @@ SectionCard("Video") {
                 progress = 0f
                 status = "Memproses..."
 
-                exportJob = scope.launch {
+                ContextCompat.startForegroundService(
+    context,
+    Intent(context, ExportKeepAliveService::class.java)
+)
+
+if (Build.VERSION.SDK_INT >= 33 &&
+    ContextCompat.checkSelfPermission(
+        context,
+        Manifest.permission.POST_NOTIFICATIONS
+    ) != PackageManager.PERMISSION_GRANTED
+) {
+    (context as? Activity)?.let {
+        ActivityCompat.requestPermissions(
+            it,
+            arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+            1001
+        )
+    }
+}
+
+exportJob = scope.launch {
                     try {
                         val timestamp = java.text.SimpleDateFormat(
                             "yyyyMMdd_HHmmss",
@@ -739,6 +770,7 @@ SectionCard("Video") {
                         }
 
                         isProcessing = false
+        context.stopService(Intent(context, ExportKeepAliveService::class.java))
 
                         if (result != null) {
                             status = "Selesai! Tersimpan di: $result"
@@ -754,10 +786,12 @@ SectionCard("Video") {
 
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         isProcessing = false
+        context.stopService(Intent(context, ExportKeepAliveService::class.java))
                         status = "Export dibatalkan"
                         throw e
                     } catch (e: Throwable) {
                         isProcessing = false
+        context.stopService(Intent(context, ExportKeepAliveService::class.java))
                         status = "ERROR: ${e.javaClass.simpleName}: ${e.message}\n\n${e.stackTraceToString().take(1000)}"
                         dialogTitle = "Terjadi Error"
                         dialogMessage = "${e.javaClass.simpleName}: ${e.message}"
@@ -815,6 +849,36 @@ SectionCard("Video") {
               )
           }
 
+        Spacer(modifier = Modifier.height(12.dp))
+
+        SectionCard(
+            title = "Penyimpanan",
+            content = {
+                Text(
+                    text = "Cache sementara: $cacheSizeText",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                OutlinedButton(
+                    onClick = {
+                        if (!isProcessing) {
+                            context.cacheDir.deleteRecursively()
+                            context.cacheDir.mkdirs()
+                            cacheSizeText = formatCacheSize(context.cacheDir)
+                            status = "Cache berhasil dibersihkan"
+                        }
+                    },
+                    enabled = !isProcessing,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Hapus Cache")
+                }
+            }
+        )
+
         if (showResultDialog) {
             AlertDialog(
                 onDismissRequest = { showResultDialog = false },
@@ -838,6 +902,25 @@ SectionCard("Video") {
  * - Video Intro + Video Utama (looped) disambung
  * - Video gabungan ditempel dengan audio final, di-export sesuai kualitas pilihan
  */
+private fun formatCacheSize(dir: File): String {
+    val bytes = if (dir.exists()) {
+        dir.walkTopDown()
+            .filter { it.isFile }
+            .sumOf { it.length() }
+    } else {
+        0L
+    }
+
+    return when {
+        bytes >= 1024L * 1024L ->
+            String.format("%.1f MB", bytes / (1024.0 * 1024.0))
+        bytes >= 1024L ->
+            String.format("%.1f KB", bytes / 1024.0)
+        else ->
+            "$bytes B"
+    }
+}
+
 private suspend fun processVideos(
     context: Context,
     introUri: Uri,
