@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.Manifest
 import android.content.Intent
 import android.app.Activity
+import androidx.documentfile.provider.DocumentFile
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.Image
@@ -25,6 +26,8 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Shuffle
@@ -35,6 +38,8 @@ import androidx.compose.material.icons.filled.VideoCameraBack
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -60,6 +65,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.ui.text.style.TextOverflow
 import android.provider.OpenableColumns
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.border
 
 // Warna senada tema kuning-gelap (gaya Combiner Pro), tapi identitas visual sendiri
 private val AppYellow = Color(0xFFFFC107)
@@ -150,13 +159,19 @@ fun SectionCard(title: String, content: @Composable ColumnScope.() -> Unit) {
     }
 
     ElevatedCard(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(
+                width = 1.dp,
+                color = MaterialTheme.colorScheme.outlineVariant,
+                shape = RoundedCornerShape(18.dp)
+            ),
         shape = RoundedCornerShape(22.dp),
-        elevation = CardDefaults.elevatedCardElevation(defaultElevation = 5.dp)
+        elevation = CardDefaults.elevatedCardElevation(defaultElevation = 2.dp)
     ) {
         Column(
-            modifier = Modifier.padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -164,10 +179,10 @@ fun SectionCard(title: String, content: @Composable ColumnScope.() -> Unit) {
             ) {
                 Box(
                     modifier = Modifier
-                        .size(44.dp)
+                        .size(34.dp)
                         .background(
                             MaterialTheme.colorScheme.primaryContainer,
-                            RoundedCornerShape(14.dp)
+                            RoundedCornerShape(13.dp)
                         ),
                     contentAlignment = Alignment.Center
                 ) {
@@ -175,15 +190,15 @@ fun SectionCard(title: String, content: @Composable ColumnScope.() -> Unit) {
                         imageVector = sectionIcon,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.size(24.dp)
+                        modifier = Modifier.size(19.dp)
                     )
                 }
 
-                Spacer(modifier = Modifier.width(12.dp))
+                Spacer(modifier = Modifier.width(8.dp))
 
                 Text(
                     title,
-                    style = MaterialTheme.typography.titleLarge,
+                    style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
             }
@@ -242,6 +257,12 @@ fun CombinerScreen() {
     var introUri by remember { mutableStateOf<Uri?>(null) }
     var mainUri by remember { mutableStateOf<Uri?>(null) }
     var songUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    var allSongUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    var songFolderName by remember { mutableStateOf("") }
+    var songCountText by remember { mutableStateOf("5") }
+    var draggedIndex by remember { mutableIntStateOf(-1) }
+    var draggedSongUri by remember { mutableStateOf<Uri?>(null) }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
     var estimatedDuration by remember { mutableStateOf(0.0) }
 
     LaunchedEffect(introUri, songUris) {
@@ -270,6 +291,7 @@ fun CombinerScreen() {
     var introVolume by remember { mutableStateOf(1f) }
     var exportJob by remember { mutableStateOf<Job?>(null) }
     var showResultDialog by remember { mutableStateOf(false) }
+    var showConfirmExport by remember { mutableStateOf(false) }
     var dialogTitle by remember { mutableStateOf("") }
     var dialogMessage by remember { mutableStateOf("") }
     var quality by remember { mutableStateOf(Quality.BALANCED) }
@@ -283,14 +305,69 @@ fun CombinerScreen() {
 
     val pickIntro = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let { introUri = it } }
     val pickMain = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let { mainUri = it } }
-    val pickSongs = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { if (it.isNotEmpty()) songUris = (songUris + it).distinct() }
+    val pickSongFolder = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: Exception) {
+            }
+
+            val root = DocumentFile.fromTreeUri(context, uri)
+            val audioFiles = mutableListOf<Uri>()
+            val audioExtensions = setOf(
+                "mp3", "m4a", "aac", "wav", "flac",
+                "ogg", "opus", "wma", "amr"
+            )
+
+            fun scanFolder(folder: DocumentFile) {
+                folder.listFiles().forEach { file ->
+                    when {
+                        file.isDirectory -> scanFolder(file)
+                        file.isFile -> {
+                            val extension = file.name
+                                ?.substringAfterLast('.', "")
+                                ?.lowercase()
+                                .orEmpty()
+
+                            if (file.type.orEmpty().startsWith("audio/") ||
+                                extension in audioExtensions
+                            ) {
+                                audioFiles.add(file.uri)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (root != null) {
+                scanFolder(root)
+            }
+
+            allSongUris = audioFiles.distinct()
+            songFolderName = root?.name ?: "Folder Lagu"
+
+            val count = songCountText.toIntOrNull()?.coerceAtLeast(1) ?: 1
+            songUris = allSongUris.shuffled().take(count)
+
+            status = if (allSongUris.isEmpty()) {
+                "Tidak ditemukan file audio di folder"
+            } else {
+                "Ditemukan ${allSongUris.size} file audio"
+            }
+        }
+    }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Column(
                 modifier = Modifier.fillMaxWidth(),
@@ -299,314 +376,489 @@ fun CombinerScreen() {
     Image(
         painter = painterResource(id = R.drawable.combiner_icon),
         contentDescription = "Nasi Rames",
-        modifier = Modifier.size(58.dp)
+        modifier = Modifier.size(54.dp)
     )
+    Column {
     Text(
         "Nasi Rames",
         style = MaterialTheme.typography.headlineSmall,
         fontWeight = FontWeight.Bold
     )
+    Text(
+        "BUILD 010",
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.primary,
+        fontWeight = FontWeight.Bold
+    )
+}
 
             }
 
 SectionCard("Video") {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Text(
-                    "Pilih video intro dan video utama",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = "Pilih video intro dan video utama",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
 
-                Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant
-                        )
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                "Video Intro",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
-                            )
+        // VIDEO INTRO
+        Text(
+            text = "Video Intro",
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold
+        )
 
-                            Text(
-                                introUri?.let { getFileDisplayName(context, it) }
-                                    ?: "Belum ada video",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-
-                            Button(
-                                onClick = { pickIntro.launch(arrayOf("video/*")) },
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(12.dp)
-                            ) {
-                                Icon(Icons.Default.Add, contentDescription = null)
-                                Text("Tambah")
-                            }
-
-                            OutlinedButton(
-                                onClick = { introUri = null },
-                                enabled = introUri != null,
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(12.dp)
-                            ) {
-                                Icon(Icons.Default.Delete, contentDescription = null)
-                                Text("Kosongkan")
-                            }
-                        }
-                    }
-
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant
-                        )
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                "Video Utama",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
-                            )
-
-                            Text(
-                                mainUri?.let { getFileDisplayName(context, it) }
-                                    ?: "Belum ada video",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-
-                            Button(
-                                onClick = { pickMain.launch(arrayOf("video/*")) },
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(12.dp)
-                            ) {
-                                Icon(Icons.Default.Add, contentDescription = null)
-                                Text("Tambah")
-                            }
-
-                            OutlinedButton(
-                                onClick = { mainUri = null },
-                                enabled = mainUri != null,
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(12.dp)
-                            ) {
-                                Icon(Icons.Default.Delete, contentDescription = null)
-                                Text("Kosongkan")
-                            }
-                        }
-                    }
-                
-            }
-            }
-        }
-
-        SectionCard("Audio pengganti") {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            "Playlist Lagu",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            "Lagu akan disambung sesuai urutan",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-
-                    if (songUris.isNotEmpty()) {
-                        OutlinedButton(
-                            onClick = { songUris = songUris.shuffled() },
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Icon(Icons.Default.Shuffle, contentDescription = null)
-                            Text("Acak")
-                        }
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Button(
-                        onClick = { pickSongs.launch(arrayOf("audio/*")) },
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Icon(Icons.Default.Add, contentDescription = null)
-                        Text("Tambah Lagu")
-                    }
-
-                    OutlinedButton(
-                        onClick = { songUris = emptyList() },
-                        enabled = songUris.isNotEmpty(),
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Icon(Icons.Default.Delete, contentDescription = null)
-                        Text("Kosongkan")
-                    }
-                }
-
-                if (songUris.isEmpty()) {
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant
-                        )
-                    ) {
-                        Text(
-                            "○  Belum ada file lagu",
-                            modifier = Modifier.padding(14.dp),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                } else {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        songUris.forEachIndexed { index, uri ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(
-                                        MaterialTheme.colorScheme.surfaceVariant,
-                                        RoundedCornerShape(12.dp)
-                                    )
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    "${index + 1}",
-                                    modifier = Modifier.width(28.dp),
-                                    fontWeight = FontWeight.Bold
-                                )
-
-                                Text(
-                                    getFileDisplayName(context, uri),
-                                    modifier = Modifier.weight(1f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    style = MaterialTheme.typography.bodyMedium
-                                )
-
-                                IconButton(
-                                    onClick = {
-                                        if (index > 0) {
-                                            val newList = songUris.toMutableList()
-                                            val tmp = newList[index]
-                                            newList[index] = newList[index - 1]
-                                            newList[index - 1] = tmp
-                                            songUris = newList
-                                        }
-                                    },
-                                    enabled = index > 0
-                                ) {
-                                    Text("▲")
-                                }
-
-                                IconButton(
-                                    onClick = {
-                                        if (index < songUris.size - 1) {
-                                            val newList = songUris.toMutableList()
-                                            val tmp = newList[index]
-                                            newList[index] = newList[index + 1]
-                                            newList[index + 1] = tmp
-                                            songUris = newList
-                                        }
-                                    },
-                                    enabled = index < songUris.size - 1
-                                ) {
-                                    Text("▼")
-                                }
-
-                                IconButton(
-                                    onClick = {
-                                        songUris = songUris.toMutableList().also {
-                                            it.removeAt(index)
-                                        }
-                                    }
-                                ) {
-                                    Text("×")
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        Card(
+        Row(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant
-            )
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            Button(
+                onClick = { pickIntro.launch(arrayOf("video/*")) },
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                modifier = Modifier.weight(1f)
             ) {
-                Column {
+                Icon(
+                    imageVector = Icons.Default.VideoCameraBack,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Tambah")
+            }
+
+            OutlinedButton(
+                onClick = { if (!isProcessing) introUri = null },
+                enabled = introUri != null && !isProcessing,
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Delete,
+                    contentDescription = null,
+                    modifier = Modifier.size(17.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Kosongkan")
+            }
+        }
+
+        Text(
+            text = introUri?.let { getFileDisplayName(context, it) } ?: "Belum ada video",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+
+        // VIDEO UTAMA
+        Text(
+            text = "Video Utama",
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Button(
+                onClick = { pickMain.launch(arrayOf("video/*")) },
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.VideoCameraBack,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Tambah")
+            }
+
+            OutlinedButton(
+                onClick = { if (!isProcessing) mainUri = null },
+                enabled = mainUri != null && !isProcessing,
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Delete,
+                    contentDescription = null,
+                    modifier = Modifier.size(17.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Kosongkan")
+            }
+        }
+
+        Text(
+            text = mainUri?.let { getFileDisplayName(context, it) } ?: "Belum ada video",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+SectionCard("Audio pengganti") {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text(
+            text = "Pilih folder lagu. Semua file audio di dalam folder dan subfolder akan dipindai.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        Button(
+            onClick = { pickSongFolder.launch(null) },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("📁 Pilih Folder Lagu")
+        }
+
+        if (songFolderName.isNotEmpty()) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant
+                )
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp)
+                ) {
                     Text(
-                        "Perkiraan durasi output",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold
+                        text = songFolderName,
+                        style = MaterialTheme.typography.titleSmall
                     )
                     Text(
-                        "Total video + seluruh lagu",
+                        text = "${allSongUris.size} file audio ditemukan",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-
-                Text(
-                    formatDuration(estimatedDuration),
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold
-                )
             }
         }
 
-        SectionCard("Pengaturan Export") {
+        OutlinedTextField(
+            value = songCountText,
+            onValueChange = {
+                songCountText = it.filter { char -> char.isDigit() }
+
+                val count = songCountText.toIntOrNull() ?: 0
+
+                if (allSongUris.isNotEmpty() && count > 0) {
+                    songUris = allSongUris
+                        .shuffled()
+                        .take(count)
+                }
+            },
+            label = { Text("Jumlah lagu yang digunakan") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = {
+                    val count = songCountText.toIntOrNull() ?: 1
+                    songUris = allSongUris.shuffled().take(count)
+                },
+                enabled = allSongUris.isNotEmpty(),
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("🎲 Acak")
+            }
+
+            OutlinedButton(
+                onClick = {
+                    songUris = emptyList()
+                    allSongUris = emptyList()
+                    songFolderName = ""
+                },
+                enabled = allSongUris.isNotEmpty(),
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Kosongkan")
+            }
+        }
+
+        if (songUris.isEmpty()) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant
+                )
+            ) {
+                Text(
+                    text = "Belum ada lagu terpilih",
+                    modifier = Modifier.padding(16.dp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        } else {
+            Text(
+                text = "${songUris.size} lagu · tahan ☰ lalu geser untuk mengatur urutan",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            val itemCenters = remember(songUris) {
+                    mutableMapOf<Uri, Float>()
+                }
+
+                songUris.forEachIndexed { index, uri ->
+
+                val isDragging = draggedSongUri == uri
+
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onGloballyPositioned { coordinates ->
+                                val position =
+                                    coordinates.positionInParent()
+                                itemCenters[uri] =
+                                    position.y +
+                                    coordinates.size.height / 2f
+                            }
+                            .graphicsLayer {
+                            scaleX = if (isDragging) 1.015f else 1f
+                            scaleY = if (isDragging) 1.015f else 1f
+                            shadowElevation = if (isDragging) 12f else 0f
+                        translationY = if (isDragging) {
+                                    val currentCenter = itemCenters[uri]
+                                    val firstCenter = songUris.firstOrNull()?.let {
+                                        itemCenters[it]
+                                    }
+                                    val lastCenter = songUris.lastOrNull()?.let {
+                                        itemCenters[it]
+                                    }
+
+                                    if (
+                                        currentCenter != null &&
+                                        firstCenter != null &&
+                                        lastCenter != null
+                                    ) {
+                                        run {
+                                            val minOffset = minOf(
+                                                firstCenter - currentCenter,
+                                                lastCenter - currentCenter
+                                            )
+                                            val maxOffset = maxOf(
+                                                firstCenter - currentCenter,
+                                                lastCenter - currentCenter
+                                            )
+
+                                            dragOffsetY.coerceIn(
+                                                minOffset,
+                                                maxOffset
+                                            )
+                                        }
+                                    } else {
+                                        dragOffsetY
+                                    }
+                                } else 0f
+                        }
+                        .border(
+                            width = if (isDragging) 2.dp else 1.dp,
+                            color = if (isDragging)
+                                MaterialTheme.colorScheme.primary
+                            else
+                                MaterialTheme.colorScheme.outlineVariant,
+                            shape = RoundedCornerShape(16.dp)
+                        ),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surface
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(
+                                horizontal = 12.dp,
+                                vertical = 14.dp
+                            ),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(
+                                    MaterialTheme.colorScheme.primaryContainer
+                                )
+                                .pointerInput(uri) {
+                    detectDragGesturesAfterLongPress(
+                        onDragStart = {
+                            draggedSongUri = uri
+                            draggedIndex = index
+                            dragOffsetY = 0f
+                        },
+                        onDragCancel = {
+                            draggedSongUri = null
+                            draggedIndex = -1
+                            dragOffsetY = 0f
+                        },
+                        onDragEnd = {
+                            val startIndex = draggedIndex
+
+                            if (draggedSongUri == uri && startIndex >= 0) {
+                                val originalCenter = itemCenters[uri]
+
+                                if (originalCenter != null) {
+                                    val draggedCenter =
+                                        originalCenter + dragOffsetY
+
+                                    val targetIndex =
+                                        songUris.indices
+                                            .count { candidate ->
+                                                candidate != startIndex &&
+                                                    (itemCenters[songUris[candidate]]
+                                                        ?: Float.MAX_VALUE) <= draggedCenter
+                                            }
+                                            .coerceIn(0, songUris.lastIndex)
+
+                                    if (targetIndex != startIndex) {
+                                        val newList = songUris.toMutableList()
+                                        val item = newList.removeAt(startIndex)
+
+                                        val finalIndex =
+                                            targetIndex.coerceIn(0, newList.size)
+
+                                        newList.add(finalIndex, item)
+                                        songUris = newList
+                                    }
+                                }
+                            }
+
+                            draggedSongUri = null
+                            draggedIndex = -1
+                            dragOffsetY = 0f
+                        },
+                        onDrag = { change, dragAmount ->
+                            change.consume()
+
+                            if (draggedSongUri != uri || draggedIndex < 0) {
+                                return@detectDragGesturesAfterLongPress
+                            }
+
+                            dragOffsetY += dragAmount.y
+                        }
+                    )
+                },
+                contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "☰",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.width(10.dp))
+
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(
+                                    MaterialTheme.colorScheme.primary.copy(
+                                        alpha = 0.15f
+                                    )
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "${index + 1}",
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.width(12.dp))
+
+                        Column(
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                text = getFileDisplayName(context, uri),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Medium
+                            )
+
+                            Text(
+                                text = "Audio",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        IconButton(
+                            onClick = {
+                                songUris =
+                                    songUris.toMutableList().also {
+                                        it.removeAt(index)
+                                    }
+                            }
+                        ) {
+                            Icon(
+                                Icons.Default.Delete,
+                                contentDescription = "Hapus lagu"
+                            )
+                        }
+                    }
+                }
+            }
+
+            Text(
+                text = "Urutan playlist ini akan digunakan saat Export.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp, vertical = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Text(
+            text = "Perkiraan durasi: ${
+                if (estimatedDuration > 0.0) {
+                    formatDuration(estimatedDuration)
+                } else {
+                    "--:--"
+                }
+            }",
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+
+    SectionCard("Pengaturan Export") {
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -701,14 +953,19 @@ SectionCard("Video") {
             }
         }
 
-        Button(
-            onClick = onClick@{
+        val startExport = export@{
+
                 val intro = introUri
                 val main = mainUri
 
-                if (intro == null || main == null || songUris.isEmpty()) {
+                if (
+                        intro == null ||
+                        main == null ||
+                        allSongUris.isEmpty() ||
+                        (songCountText.toIntOrNull() ?: 0) <= 0
+                    ) {
                     status = "Video Intro, Video Utama, dan minimal 1 Lagu wajib diisi"
-                    return@onClick
+                    return@export
                 }
 
                 isProcessing = true
@@ -749,12 +1006,14 @@ exportJob = scope.launch {
                                 "${outputName}_$timestamp"
                             }
 
+                        val selectedSongUris = songUris
+
                         val result = withContext(Dispatchers.IO) {
                             processVideos(
                                 context = context,
                                 introUri = intro,
                                 mainUri = main,
-                                songUriList = songUris,
+                                songUriList = selectedSongUris,
                                 muteMainAudio = muteMainAudio,
                                 keepIntroAudio = keepIntroAudio,
                                 introVolume = introVolume,
@@ -798,7 +1057,11 @@ exportJob = scope.launch {
                         showResultDialog = true
                     }
                 }
-            },
+            
+    }
+
+    Button(
+            onClick = { showConfirmExport = true },
         enabled = !isProcessing,
             modifier = Modifier.fillMaxWidth().height(50.dp)
         ) {
@@ -879,18 +1142,93 @@ exportJob = scope.launch {
             }
         )
 
-        if (showResultDialog) {
-            AlertDialog(
-                onDismissRequest = { showResultDialog = false },
-                title = { Text(dialogTitle) },
-                text = { Text(dialogMessage) },
-                confirmButton = {
-                    TextButton(onClick = { showResultDialog = false }) {
-                        Text("OK")
-                    }
+        if (showConfirmExport) {
+        AlertDialog(
+            onDismissRequest = { showConfirmExport = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            icon = {
+                Icon(
+                    imageVector = Icons.Default.Settings,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(34.dp)
+                )
+            },
+            title = {
+                Text(
+                    "Siap Export?",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    "Video akan diproses dan disimpan ke Galeri. Lanjutkan export?"
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showConfirmExport = false
+                        startExport()
+                    },
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text("Export")
                 }
-            )
-        }
+            },
+            dismissButton = {
+                OutlinedButton(
+                    onClick = { showConfirmExport = false },
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text("Batal")
+                }
+            }
+        )
+    }
+
+    if (showResultDialog) {
+        val isSuccess = dialogTitle == "Berhasil!"
+
+        AlertDialog(
+            onDismissRequest = { showResultDialog = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            icon = {
+                Icon(
+                    imageVector = if (isSuccess)
+                        Icons.Default.CheckCircle
+                    else
+                        Icons.Default.ErrorOutline,
+                    contentDescription = null,
+                    tint = if (isSuccess)
+                        MaterialTheme.colorScheme.primary
+                    else
+                        MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(40.dp)
+                )
+            },
+            title = {
+                Text(
+                    dialogTitle,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    dialogMessage,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = { showResultDialog = false },
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text("OK")
+                }
+            }
+        )
+    }
     }
 }
 
