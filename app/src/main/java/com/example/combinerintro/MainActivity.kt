@@ -96,6 +96,22 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private fun getAudioDuration(context: Context, uri: Uri): String {
+    val retriever = MediaMetadataRetriever()
+    return try {
+        retriever.setDataSource(context, uri)
+        val durationMs = retriever.extractMetadata(
+            MediaMetadataRetriever.METADATA_KEY_DURATION
+        )?.toLongOrNull() ?: return "--:--"
+        val seconds = durationMs / 1000
+        "%02d:%02d".format(seconds / 60, seconds % 60)
+    } catch (_: Exception) {
+        "--:--"
+    } finally {
+        retriever.release()
+    }
+}
+
 private fun getFileDisplayName(context: Context, uri: Uri): String {
     var name = "file"
     context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
@@ -260,13 +276,14 @@ fun CombinerScreen() {
     var songUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var allSongUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var songFolderName by remember { mutableStateOf("") }
+    var priorityAudioUri by remember { mutableStateOf<Uri?>(null) }
     var songCountText by remember { mutableStateOf("5") }
     var draggedIndex by remember { mutableIntStateOf(-1) }
     var draggedSongUri by remember { mutableStateOf<Uri?>(null) }
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
     var estimatedDuration by remember { mutableStateOf(0.0) }
 
-    LaunchedEffect(introUri, songUris) {
+    LaunchedEffect(introUri, songUris, priorityAudioUri) {
         estimatedDuration = withContext(Dispatchers.IO) {
             var total = 0.0
             introUri?.let {
@@ -283,19 +300,30 @@ fun CombinerScreen() {
                     total += (r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L) / 1000.0
                 } finally { r.release() }
             }
+            priorityAudioUri?.let { uri ->
+                val r = MediaMetadataRetriever()
+                try {
+                    r.setDataSource(context, uri)
+                    total += (r.extractMetadata(
+                        MediaMetadataRetriever.METADATA_KEY_DURATION
+                    )?.toLongOrNull() ?: 0L) / 1000.0
+                } finally {
+                    r.release()
+                }
+            }
             total
         }
     }
 
     var muteMainAudio by remember { mutableStateOf(true) }
-    var keepIntroAudio by remember { mutableStateOf(true) }
+    var keepIntroAudio by remember { mutableStateOf(false) }
     var introVolume by remember { mutableStateOf(1f) }
     var exportJob by remember { mutableStateOf<Job?>(null) }
     var showResultDialog by remember { mutableStateOf(false) }
     var showConfirmExport by remember { mutableStateOf(false) }
     var dialogTitle by remember { mutableStateOf("") }
     var dialogMessage by remember { mutableStateOf("") }
-    var quality by remember { mutableStateOf(Quality.BALANCED) }
+    var quality by remember { mutableStateOf(Quality.SMALL) }
     var outputName by remember { mutableStateOf("") }
 
     var status by remember { mutableStateOf("Isi semua bagian di atas lalu tekan Export") }
@@ -306,6 +334,25 @@ fun CombinerScreen() {
 
     val pickIntro = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let { introUri = it } }
     val pickMain = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let { mainUri = it } }
+    val pickPriorityAudio = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: Exception) {}
+            priorityAudioUri = uri
+            songUris = songUris.filter {
+                it != uri && getFileDisplayName(context, it) !=
+                    getFileDisplayName(context, uri)
+            }
+            status = "Lagu prioritas dipilih"
+        }
+    }
+
     val pickSongFolder = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
@@ -353,7 +400,15 @@ fun CombinerScreen() {
             songFolderName = root?.name ?: "Folder Lagu"
 
             val count = songCountText.toIntOrNull()?.coerceAtLeast(1) ?: 1
-            songUris = allSongUris.shuffled().take(count)
+            songUris = allSongUris
+                        .filter {
+                            priorityAudioUri == null ||
+                            (it != priorityAudioUri &&
+                             getFileDisplayName(context, it) !=
+                             getFileDisplayName(context, priorityAudioUri!!))
+                        }
+                        .shuffled()
+                        .take(count)
 
             status = if (allSongUris.isEmpty()) {
                 "Tidak ditemukan file audio di folder"
@@ -366,36 +421,42 @@ fun CombinerScreen() {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-    Image(
-        painter = painterResource(id = R.drawable.combiner_icon),
-        contentDescription = "Nasi Rames",
-        modifier = Modifier.size(54.dp)
-    )
-    Column {
-    Text(
-        "Nasi Rames",
-        style = MaterialTheme.typography.headlineSmall,
-        fontWeight = FontWeight.Bold
-    )
-    Text(
-        "BUILD 013",
-        style = MaterialTheme.typography.labelSmall,
-        color = MaterialTheme.colorScheme.primary,
-        fontWeight = FontWeight.Bold
-    )
-}
-
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Image(
+                painter = painterResource(id = R.drawable.combiner_icon),
+                contentDescription = "Nasi Rames",
+                modifier = Modifier.size(40.dp)
+            )
+            Column {
+                Text(
+                    "Nasi Rames",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    "BUILD 022",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Bold
+                )
             }
+        }
 
-SectionCard("Video") {
+Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            SectionCard("Video") {
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -511,6 +572,47 @@ SectionCard("Video") {
 }
 
 SectionCard("Audio pengganti") {
+        Text(
+            "PRIORITAS AUDIO",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.primary
+        )
+        Text(
+            "Lagu ini selalu menjadi lagu pertama dan tidak ikut diacak.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Button(
+                onClick = { pickPriorityAudio.launch(arrayOf("audio/*")) },
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text("Pilih dari Dokumen")
+            }
+            if (priorityAudioUri != null) {
+                OutlinedButton(
+                    onClick = { priorityAudioUri = null },
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text("Hapus")
+                }
+            }
+        }
+        priorityAudioUri?.let { uri ->
+            Text(
+                text = "★ " + getFileDisplayName(context, uri),
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -552,23 +654,43 @@ SectionCard("Audio pengganti") {
             }
         }
 
-        OutlinedTextField(
-            value = songCountText,
-            onValueChange = {
-                songCountText = it.filter { char -> char.isDigit() }
+        Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Jumlah lagu yang digunakan",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            val count = songCountText.toIntOrNull() ?: 1
+                            if (count > 1) songCountText = (count - 1).toString()
+                        }
+                    ) { Text("−") }
 
-                val count = songCountText.toIntOrNull() ?: 0
+                    Text(
+                        text = songCountText,
+                        modifier = Modifier.padding(horizontal = 24.dp),
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold
+                    )
 
-                if (allSongUris.isNotEmpty() && count > 0) {
-                    songUris = allSongUris
-                        .shuffled()
-                        .take(count)
+                    OutlinedButton(
+                        onClick = {
+                            val count = songCountText.toIntOrNull() ?: 1
+                            val maxCount = allSongUris.size.coerceAtLeast(1)
+                            if (count < maxCount) songCountText = (count + 1).toString()
+                        }
+                    ) { Text("+") }
                 }
-            },
-            label = { Text("Jumlah lagu yang digunakan") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
+            }
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -577,7 +699,15 @@ SectionCard("Audio pengganti") {
             OutlinedButton(
                 onClick = {
                     val count = songCountText.toIntOrNull() ?: 1
-                    songUris = allSongUris.shuffled().take(count)
+                    songUris = allSongUris
+                        .filter {
+                            priorityAudioUri == null ||
+                            (it != priorityAudioUri &&
+                             getFileDisplayName(context, it) !=
+                             getFileDisplayName(context, priorityAudioUri!!))
+                        }
+                        .shuffled()
+                        .take(count)
                 },
                 enabled = allSongUris.isNotEmpty(),
                 modifier = Modifier.weight(1f)
@@ -807,10 +937,10 @@ SectionCard("Audio pengganti") {
                             )
 
                             Text(
-                                text = "Audio",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                text = getAudioDuration(context, uri),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
                         }
 
                         IconButton(
@@ -1007,7 +1137,15 @@ exportJob = scope.launch {
                                 "${outputName}_$timestamp"
                             }
 
-                        val selectedSongUris = songUris
+                        val selectedSongUris = buildList {
+                        priorityAudioUri?.let { add(it) }
+                        addAll(songUris.filter {
+                            priorityAudioUri == null ||
+                            (it != priorityAudioUri &&
+                             getFileDisplayName(context, it) !=
+                             getFileDisplayName(context, priorityAudioUri!!))
+                        })
+                    }
 
                         val result = withContext(Dispatchers.IO) {
                             processVideos(
@@ -1299,6 +1437,8 @@ exportJob = scope.launch {
         )
     }
     }
+        }
+
 }
 
 /**
