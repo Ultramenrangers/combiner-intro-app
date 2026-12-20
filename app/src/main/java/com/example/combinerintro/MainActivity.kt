@@ -563,7 +563,7 @@ fun MainAppScreen() {
                                     .padding(horizontal = 8.dp, vertical = 2.dp)
                             ) {
                                 Text(
-                                    text = "BUILD 035",
+                                    text = "BUILD 036",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = AppYellow,
                                     fontWeight = FontWeight.Bold
@@ -2508,38 +2508,76 @@ private suspend fun processVideos(
     val mainFile = copyUriToFile(context, mainUri, "main_src.mp4")
     val songFiles = songUriList.mapIndexed { i, uri -> copyUriToFile(context, uri, "song_src_$i.mp3") }
 
-    // Cek durasi terpendek agar crossfade selalu aman tanpa error FFmpeg
-    val minSongDurSec = songFiles.minOfOrNull { getDurationSeconds(it) } ?: 0.0
+    // Hitung durasi semua lagu agar progress bar selalu hidup (tidak terkunci di 0%)
+    val songDurations = songFiles.map { getDurationSeconds(it) }
+    val minSongDurSec = songDurations.minOrNull() ?: 0.0
+    val totalSongDurMs = (songDurations.sum() * 1000.0).toLong().coerceAtLeast(1L)
     val useCrossfade = songFiles.size > 1 && crossfadeSec > 0 && minSongDurSec > (crossfadeSec * 2 + 1.0)
+    val canStreamCopyAudio = !useCrossfade && !normalizeAudio
 
-    onStatus(
-        if (useCrossfade) "Menggabungkan ${songFiles.size} lagu (crossfade ${crossfadeSec}d)..."
-        else "Menggabungkan ${songFiles.size} lagu..."
-    )
-    val songGabungan = File(cacheDir, "lagu_gabungan.m4a")
-    val songInputsArgs = songFiles.joinToString(" ") { "-i \"${it.absolutePath}\"" }
-    val audioChain = if (useCrossfade) {
-        val sb = StringBuilder()
-        var prev = "[0:a]"
-        for (idx in 1 until songFiles.size) {
-            val outLabel = if (idx == songFiles.lastIndex) "[cat]" else "[a$idx]"
-            sb.append("${prev}[$idx:a]acrossfade=d=$crossfadeSec:c1=tri:c2=tri$outLabel;")
-            prev = outLabel
-        }
-        sb.toString().removeSuffix(";")
+    val songGabungan: File = if (canStreamCopyAudio && songFiles.size == 1) {
+        onStatus("Menyiapkan 1 lagu (tanpa re-encode)...")
+        onProgress(0.22f)
+        songFiles.first()
     } else {
-        songFiles.indices.joinToString("") { "[$it:a]" } + "concat=n=${songFiles.size}:v=0:a=1[cat]"
+        val fastCopyTarget = File(cacheDir, "lagu_gabungan_copy.mka")
+        var copiedFast = false
+        if (canStreamCopyAudio) {
+            onStatus("Menggabungkan ${songFiles.size} lagu (stream copy cepat)...")
+            val songListFile = File(cacheDir, "song_concat_list.txt")
+            songListFile.writeText(
+                songFiles.joinToString("\n") { "file '${it.absolutePath.replace("'", "'\\''")}'" }
+            )
+            copiedFast = try {
+                runFFmpeg(
+                    "-f concat -safe 0 -i \"${songListFile.absolutePath}\" -vn -c:a copy \"${fastCopyTarget.absolutePath}\" -y",
+                    progressStart = 0f,
+                    progressEnd = 0.22f,
+                    totalDurationMs = totalSongDurMs,
+                    onProgress = onProgress
+                ) && fastCopyTarget.exists() && fastCopyTarget.length() > 1024L
+            } catch (_: Exception) {
+                false
+            }
+        }
+        if (copiedFast) {
+            fastCopyTarget
+        } else {
+            val encodeAudioBitrate = if (quality == Quality.CBR_720P) "${cbrAudioKbps}k" else "192k"
+            onStatus(
+                when {
+                    useCrossfade -> "Menggabungkan ${songFiles.size} lagu (crossfade ${crossfadeSec}d)..."
+                    canStreamCopyAudio -> "Format lagu berbeda, menggabungkan ulang ${songFiles.size} lagu..."
+                    else -> "Menggabungkan ${songFiles.size} lagu..."
+                }
+            )
+            val reencodedAudio = File(cacheDir, "lagu_gabungan.m4a")
+            val songInputsArgs = songFiles.joinToString(" ") { "-i \"${it.absolutePath}\"" }
+            val audioChain = if (useCrossfade) {
+                val sb = StringBuilder()
+                var prev = "[0:a]"
+                for (idx in 1 until songFiles.size) {
+                    val outLabel = if (idx == songFiles.lastIndex) "[cat]" else "[a$idx]"
+                    sb.append("${prev}[$idx:a]acrossfade=d=$crossfadeSec:c1=tri:c2=tri$outLabel;")
+                    prev = outLabel
+                }
+                sb.toString().removeSuffix(";")
+            } else {
+                songFiles.indices.joinToString("") { "[$it:a]" } + "concat=n=${songFiles.size}:v=0:a=1[cat]"
+            }
+            val normSuffix = if (normalizeAudio) ",loudnorm=I=-14:TP=-1.5:LRA=11" else ""
+            val fullAudioFilter = "$audioChain;[cat]anull$normSuffix[out]"
+            if (!runFFmpeg(
+                    "$songInputsArgs -filter_complex \"$fullAudioFilter\" -map \"[out]\" -c:a aac -b:a $encodeAudioBitrate \"${reencodedAudio.absolutePath}\" -y",
+                    progressStart = 0f,
+                    progressEnd = 0.22f,
+                    totalDurationMs = totalSongDurMs,
+                    onProgress = onProgress
+                )
+            ) return null
+            reencodedAudio
+        }
     }
-
-    val normSuffix = if (normalizeAudio) ",loudnorm=I=-14:TP=-1.5:LRA=11" else ""
-    val fullAudioFilter = "$audioChain;[cat]anull$normSuffix[out]"
-    if (!runFFmpeg(
-              "$songInputsArgs -filter_complex \"$fullAudioFilter\" -map \"[out]\" -c:a aac -b:a 192k \"${songGabungan.absolutePath}\" -y",
-              progressStart = 0f,
-              progressEnd = 0.22f,
-              totalDurationMs = 0L,
-              onProgress = onProgress
-          )) return null
 
     val durLagu = getDurationSeconds(songGabungan).coerceAtLeast(0.5)
     val useFade = fadeInOutSec > 0 && durLagu > (fadeInOutSec * 2 + 1.0)
@@ -2578,18 +2616,18 @@ private suspend fun processVideos(
         if (isCbr720p) "Meloop Video Utama 720p CBR 2500k · GOP ${cbrKeyframeSec}d (${"%.1f".format(durLagu)} dtk)..."
         else "Meloop Video Utama (${"%.1f".format(durLagu)} detik)..."
     )
+    val mainSourceDuration = getDurationSeconds(mainFile).coerceAtLeast(0.1)
     val mainNormalized = File(cacheDir, "main_normalized.mp4")
     if (!runFFmpeg(
             "-i \"${mainFile.absolutePath}\" -an $scaleArg$encodeArgs -movflags +faststart \"${mainNormalized.absolutePath}\" -y",
             progressStart = 0.28f,
             progressEnd = 0.50f,
-            totalDurationMs = (durLagu * 1000).toLong(),
+            totalDurationMs = (mainSourceDuration * 1000).toLong(),
             onProgress = onProgress
         )
     ) return null
 
     val mainLooped = File(cacheDir, "utama_looped.mp4")
-    val mainSourceDuration = getDurationSeconds(mainFile).coerceAtLeast(0.1)
     val repeatCount = kotlin.math.ceil(durLagu / mainSourceDuration).toInt().coerceAtLeast(1)
     val mainLoopList = File(cacheDir, "main_loop_list.txt")
     mainLoopList.writeText(
@@ -2690,16 +2728,33 @@ private suspend fun processVideos(
                   onProgress = onProgress
               )) return null
     } else {
-        onStatus("Menempel audio final ke video...")
-        val cmd = "-i \"${mainLooped.absolutePath}\" -i \"${audioFinal.absolutePath}\" " +
-            "-map 0:v:0 -map 1:a:0 -c:v copy -c:a aac -b:a $audioBitrateArg -movflags +faststart -shortest \"${tempOutput.absolutePath}\" -y"
-        if (!runFFmpeg(
-                  cmd,
-                  progressStart = 0.72f,
-                  progressEnd = 1f,
-                  totalDurationMs = (durLagu * 1000).toLong(),
-                  onProgress = onProgress
-              )) return null
+        onStatus("Menempel audio final ke video (stream copy cepat)...")
+        val copyCmd = "-i \"${mainLooped.absolutePath}\" -i \"${audioFinal.absolutePath}\" " +
+            "-map 0:v:0 -map 1:a:0 -c:v copy -c:a copy -movflags +faststart -shortest \"${tempOutput.absolutePath}\" -y"
+        val copiedFinal = try {
+            runFFmpeg(
+                copyCmd,
+                progressStart = 0.72f,
+                progressEnd = 1f,
+                totalDurationMs = (durLagu * 1000).toLong(),
+                onProgress = onProgress
+            ) && tempOutput.exists() && tempOutput.length() > 1024L
+        } catch (_: Exception) {
+            false
+        }
+        if (!copiedFinal) {
+            onStatus("Menempel audio final ke video (AAC $audioBitrateArg)...")
+            val cmd = "-i \"${mainLooped.absolutePath}\" -i \"${audioFinal.absolutePath}\" " +
+                "-map 0:v:0 -map 1:a:0 -c:v copy -c:a aac -b:a $audioBitrateArg -movflags +faststart -shortest \"${tempOutput.absolutePath}\" -y"
+            if (!runFFmpeg(
+                    cmd,
+                    progressStart = 0.72f,
+                    progressEnd = 1f,
+                    totalDurationMs = (durLagu * 1000).toLong(),
+                    onProgress = onProgress
+                )
+            ) return null
+        }
     }
 
     onStatus("Menyimpan ke galeri...")
