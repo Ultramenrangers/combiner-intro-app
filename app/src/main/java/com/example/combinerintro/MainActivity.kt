@@ -226,11 +226,18 @@ enum class Quality(val label: String, val crf: Int) {
     CBR_720P("CBR 720p", 23)
 }
 
-private fun videoEncodeArgs(quality: Quality, keyframeSec: Int = 2, fps: Int = 30): String {
+private fun videoEncodeArgs(
+    quality: Quality,
+    keyframeSec: Int = 2,
+    fps: Int = 30,
+    videoBitrateKbps: Int = 2500
+): String {
     return if (quality == Quality.CBR_720P) {
         val gop = (fps * keyframeSec.coerceIn(1, 4))
+        val vb = videoBitrateKbps.coerceIn(300, 20000)
+        val buf = vb * 2
         "-c:v libx264 -r $fps -g $gop -keyint_min $gop -sc_threshold 0 " +
-            "-b:v 2500k -minrate 2500k -maxrate 2500k -bufsize 5000k " +
+            "-b:v ${vb}k -minrate ${vb}k -maxrate ${vb}k -bufsize ${buf}k " +
             "-x264-params \"nal-hrd=cbr:force-cfr=1:keyint=$gop:min-keyint=$gop:scenecut=0\" " +
             "-preset veryfast -pix_fmt yuv420p"
     } else {
@@ -405,6 +412,7 @@ class CombinerUiState {
     val songCountTextState = mutableStateOf("5")
     val muteMainAudioState = mutableStateOf(true)
     val qualityState = mutableStateOf(Quality.SMALL)
+    val cbrVideoKbpsTextState = mutableStateOf("2500")
     val cbrKeyframeSecState = mutableStateOf(2)
     val cbrAudioKbpsState = mutableStateOf(160)
     val outputNameState = mutableStateOf("")
@@ -563,7 +571,7 @@ fun MainAppScreen() {
                                     .padding(horizontal = 8.dp, vertical = 2.dp)
                             ) {
                                 Text(
-                                    text = "BUILD 036",
+                                    text = "BUILD 037",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = AppYellow,
                                     fontWeight = FontWeight.Bold
@@ -660,6 +668,7 @@ fun CombinerScreen(state: CombinerUiState = remember { CombinerUiState() }) {
     var dialogTitle by remember { mutableStateOf("") }
     var dialogMessage by remember { mutableStateOf("") }
     var quality by state.qualityState
+    var cbrVideoKbpsText by state.cbrVideoKbpsTextState
     var cbrKeyframeSec by state.cbrKeyframeSecState
     var cbrAudioKbps by state.cbrAudioKbpsState
     var outputName by state.outputNameState
@@ -1963,15 +1972,80 @@ Column(
                                 .padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
+                            val parsedCbrKbps = cbrVideoKbpsText.toIntOrNull()?.coerceIn(300, 20000) ?: 2500
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
-                                    text = "Target CBR · 720p · 2500 kbps",
+                                    text = "Target CBR · 720p · $parsedCbrKbps kbps",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = AppYellow
                                 )
                                 Text(
                                     text = "Encoder software libx264 (CBR konstan 30 fps) · YouTube spec",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = AppTextMuted
+                                )
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "Bitrate Video (kbps)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = AppTextPrimary
+                                )
+                                OutlinedTextField(
+                                    value = cbrVideoKbpsText,
+                                    onValueChange = { raw ->
+                                        cbrVideoKbpsText = raw.filter { it.isDigit() }.take(5)
+                                    },
+                                    singleLine = true,
+                                    placeholder = { Text("2500", color = AppTextMuted) },
+                                    suffix = { Text("kbps", color = AppTextMuted, style = MaterialTheme.typography.labelSmall) },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = AppYellow,
+                                        unfocusedBorderColor = AppBorder,
+                                        focusedTextColor = AppTextPrimary,
+                                        unfocusedTextColor = AppTextPrimary,
+                                        cursorColor = AppYellow,
+                                        focusedContainerColor = AppSurface,
+                                        unfocusedContainerColor = AppSurface
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    listOf(1500, 2500, 3500, 4500).forEach { presetKbps ->
+                                        val isSel = parsedCbrKbps == presetKbps
+                                        val lbl = if (presetKbps == 2500) "2500 ★" else "$presetKbps"
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(if (isSel) AppYellow else AppSurface)
+                                                .border(
+                                                    1.dp,
+                                                    if (isSel) AppYellow else AppBorder,
+                                                    RoundedCornerShape(8.dp)
+                                                )
+                                                .clickable { cbrVideoKbpsText = presetKbps.toString() }
+                                                .padding(vertical = 7.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = lbl,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (isSel) AppBackground else AppTextPrimary,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+                                Text(
+                                    text = "Rentang aman: 300–20000 kbps (kosong = default 2500)",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = AppTextMuted
                                 )
@@ -2144,6 +2218,7 @@ exportJob = scope.launch {
                                 watermarkOpacity = watermarkOpacity,
                                 watermarkPosX = watermarkPosX,
                                 watermarkPosY = watermarkPosY,
+                                cbrVideoKbps = cbrVideoKbpsText.toIntOrNull()?.coerceIn(300, 20000) ?: 2500,
                                 cbrKeyframeSec = cbrKeyframeSec,
                                 cbrAudioKbps = cbrAudioKbps,
                   onStatus = { statusUpdate ->
@@ -2499,6 +2574,7 @@ private suspend fun processVideos(
     watermarkOpacity: Float = 0.85f,
     watermarkPosX: Float = 0.82f,
     watermarkPosY: Float = 0.14f,
+    cbrVideoKbps: Int = 2500,
     cbrKeyframeSec: Int = 2,
     cbrAudioKbps: Int = 160,
     onStatus: (String) -> Unit,
@@ -2609,11 +2685,11 @@ private suspend fun processVideos(
     val scaleArg = if (isCbr720p) {
         "-vf \"scale=$outVidW:$outVidH:force_original_aspect_ratio=decrease,pad=$outVidW:$outVidH:(ow-iw)/2:(oh-ih)/2,setsar=1\" "
     } else ""
-    val encodeArgs = videoEncodeArgs(quality, keyframeSec = cbrKeyframeSec)
+    val encodeArgs = videoEncodeArgs(quality, keyframeSec = cbrKeyframeSec, videoBitrateKbps = cbrVideoKbps)
     val audioBitrateArg = if (isCbr720p) "${cbrAudioKbps}k" else "192k"
 
     onStatus(
-        if (isCbr720p) "Meloop Video Utama 720p CBR 2500k · GOP ${cbrKeyframeSec}d (${"%.1f".format(durLagu)} dtk)..."
+        if (isCbr720p) "Meloop Video Utama 720p CBR ${cbrVideoKbps}k · GOP ${cbrKeyframeSec}d (${"%.1f".format(durLagu)} dtk)..."
         else "Meloop Video Utama (${"%.1f".format(durLagu)} detik)..."
     )
     val mainSourceDuration = getDurationSeconds(mainFile).coerceAtLeast(0.1)
