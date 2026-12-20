@@ -222,7 +222,20 @@ private fun getDurationSeconds(file: File): Double {
 enum class Quality(val label: String, val crf: Int) {
     HIGH("High Quality", 18),
     BALANCED("Balanced", 23),
-    SMALL("Small Size", 30)
+    SMALL("Small Size", 30),
+    CBR_720P("CBR 720p", 23)
+}
+
+private fun videoEncodeArgs(quality: Quality, keyframeSec: Int = 2, fps: Int = 30): String {
+    return if (quality == Quality.CBR_720P) {
+        val gop = (fps * keyframeSec.coerceIn(1, 4))
+        "-c:v libx264 -r $fps -g $gop -keyint_min $gop -sc_threshold 0 " +
+            "-b:v 2500k -minrate 2500k -maxrate 2500k -bufsize 5000k " +
+            "-x264-params \"nal-hrd=cbr:force-cfr=1:keyint=$gop:min-keyint=$gop:scenecut=0\" " +
+            "-preset veryfast -pix_fmt yuv420p"
+    } else {
+        "-c:v libx264 -crf ${quality.crf} -preset veryfast -pix_fmt yuv420p"
+    }
 }
 
 @Composable
@@ -392,6 +405,8 @@ class CombinerUiState {
     val songCountTextState = mutableStateOf("5")
     val muteMainAudioState = mutableStateOf(true)
     val qualityState = mutableStateOf(Quality.SMALL)
+    val cbrKeyframeSecState = mutableStateOf(2)
+    val cbrAudioKbpsState = mutableStateOf(160)
     val outputNameState = mutableStateOf("")
     val enableSpectrumState = mutableStateOf(false)
     val spectrumStyleState = mutableStateOf(SpectrumStyle.BAR_BASS)
@@ -548,7 +563,7 @@ fun MainAppScreen() {
                                     .padding(horizontal = 8.dp, vertical = 2.dp)
                             ) {
                                 Text(
-                                    text = "BUILD 033",
+                                    text = "BUILD 035",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = AppYellow,
                                     fontWeight = FontWeight.Bold
@@ -645,6 +660,8 @@ fun CombinerScreen(state: CombinerUiState = remember { CombinerUiState() }) {
     var dialogTitle by remember { mutableStateOf("") }
     var dialogMessage by remember { mutableStateOf("") }
     var quality by state.qualityState
+    var cbrKeyframeSec by state.cbrKeyframeSecState
+    var cbrAudioKbps by state.cbrAudioKbpsState
     var outputName by state.outputNameState
     var enableSpectrum by state.enableSpectrumState
     var spectrumStyle by state.spectrumStyleState
@@ -1903,17 +1920,139 @@ Column(
                     fontWeight = FontWeight.SemiBold
                 )
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Quality.entries.forEach { q ->
-                        FilterChip(
-                            selected = quality == q,
-                            onClick = { quality = q },
-                            label = { Text(q.label) },
-                            modifier = Modifier.weight(1f)
-                        )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Quality.entries.chunked(2).forEach { rowItems ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            rowItems.forEach { q ->
+                                val selected = quality == q
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(if (selected) AppYellow else AppSurfaceElevated)
+                                        .border(
+                                            1.dp,
+                                            if (selected) AppYellow else AppBorder,
+                                            RoundedCornerShape(12.dp)
+                                        )
+                                        .clickable(enabled = !isProcessing) { quality = q }
+                                        .padding(vertical = 10.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = q.label,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (selected) AppBackground else AppTextPrimary,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (quality == Quality.CBR_720P) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(AppSurfaceElevated)
+                                .border(1.dp, AppYellow.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "Target CBR · 720p · 2500 kbps",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = AppYellow
+                                )
+                                Text(
+                                    text = "Encoder software libx264 (CBR konstan 30 fps) · YouTube spec",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = AppTextMuted
+                                )
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "Keyframe (GOP)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = AppTextPrimary
+                                )
+                                Text(
+                                    text = "YouTube: maks 4 dtk · disarankan 2 dtk",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = AppTextMuted
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    listOf(1, 2, 3, 4).forEach { sec ->
+                                        val isSel = cbrKeyframeSec == sec
+                                        val lbl = if (sec == 2) "2 dtk ★" else "$sec dtk"
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(if (isSel) AppYellow else AppSurface)
+                                                .border(
+                                                    1.dp,
+                                                    if (isSel) AppYellow else AppBorder,
+                                                    RoundedCornerShape(8.dp)
+                                                )
+                                                .clickable { cbrKeyframeSec = sec }
+                                                .padding(vertical = 8.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = lbl,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (isSel) AppBackground else AppTextPrimary,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "Audio AAC",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = AppTextPrimary
+                                    )
+                                    Text(
+                                        text = "$cbrAudioKbps kbps",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = AppYellow
+                                    )
+                                }
+                                Slider(
+                                    value = cbrAudioKbps.toFloat(),
+                                    onValueChange = { raw ->
+                                        val snapped = ((raw / 32f).let { kotlin.math.round(it) } * 32f).toInt().coerceIn(96, 320)
+                                        cbrAudioKbps = snapped
+                                    },
+                                    valueRange = 96f..320f,
+                                    steps = 6,
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = AppYellow,
+                                        activeTrackColor = AppYellow,
+                                        inactiveTrackColor = AppBorder
+                                    )
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -2005,6 +2144,8 @@ exportJob = scope.launch {
                                 watermarkOpacity = watermarkOpacity,
                                 watermarkPosX = watermarkPosX,
                                 watermarkPosY = watermarkPosY,
+                                cbrKeyframeSec = cbrKeyframeSec,
+                                cbrAudioKbps = cbrAudioKbps,
                   onStatus = { statusUpdate ->
                       status = statusUpdate
                   },
@@ -2358,6 +2499,8 @@ private suspend fun processVideos(
     watermarkOpacity: Float = 0.85f,
     watermarkPosX: Float = 0.82f,
     watermarkPosY: Float = 0.14f,
+    cbrKeyframeSec: Int = 2,
+    cbrAudioKbps: Int = 160,
     onStatus: (String) -> Unit,
     onProgress: (Float) -> Unit = {}
 ): String? {
@@ -2421,10 +2564,23 @@ private suspend fun processVideos(
         songGabungan
     }
 
-    onStatus("Meloop Video Utama (${"%.1f".format(durLagu)} detik)...")
+    val (srcVidW, srcVidH) = getVideoResolution(mainFile)
+    val isCbr720p = quality == Quality.CBR_720P
+    val outVidW = if (isCbr720p) { if (srcVidW >= srcVidH) 1280 else 720 } else srcVidW
+    val outVidH = if (isCbr720p) { if (srcVidW >= srcVidH) 720 else 1280 } else srcVidH
+    val scaleArg = if (isCbr720p) {
+        "-vf \"scale=$outVidW:$outVidH:force_original_aspect_ratio=decrease,pad=$outVidW:$outVidH:(ow-iw)/2:(oh-ih)/2,setsar=1\" "
+    } else ""
+    val encodeArgs = videoEncodeArgs(quality, keyframeSec = cbrKeyframeSec)
+    val audioBitrateArg = if (isCbr720p) "${cbrAudioKbps}k" else "192k"
+
+    onStatus(
+        if (isCbr720p) "Meloop Video Utama 720p CBR 2500k · GOP ${cbrKeyframeSec}d (${"%.1f".format(durLagu)} dtk)..."
+        else "Meloop Video Utama (${"%.1f".format(durLagu)} detik)..."
+    )
     val mainNormalized = File(cacheDir, "main_normalized.mp4")
     if (!runFFmpeg(
-            "-i \"${mainFile.absolutePath}\" -an -c:v libx264 -crf ${quality.crf} -preset veryfast -pix_fmt yuv420p -movflags +faststart \"${mainNormalized.absolutePath}\" -y",
+            "-i \"${mainFile.absolutePath}\" -an $scaleArg$encodeArgs -movflags +faststart \"${mainNormalized.absolutePath}\" -y",
             progressStart = 0.28f,
             progressEnd = 0.50f,
             totalDurationMs = (durLagu * 1000).toLong(),
@@ -2470,7 +2626,8 @@ private suspend fun processVideos(
 
     if (needsVideoFilter) {
         onStatus("Merender video final + efek visual...")
-        val (vidW, vidH) = getVideoResolution(mainFile)
+        val vidW = outVidW
+        val vidH = outVidH
         val filterParts = mutableListOf<String>()
         var currentVideoLabel = "[0:v]"
 
@@ -2524,7 +2681,7 @@ private suspend fun processVideos(
 
         val filterComplex = filterParts.joinToString(";")
         val cmd = "$inputs-filter_complex \"$filterComplex\" -map \"[vout]\" -map 1:a:0 -shortest " +
-            "-c:v libx264 -crf ${quality.crf} -preset veryfast -pix_fmt yuv420p -c:a aac -b:a 192k -movflags +faststart \"${tempOutput.absolutePath}\" -y"
+            "$encodeArgs -c:a aac -b:a $audioBitrateArg -movflags +faststart \"${tempOutput.absolutePath}\" -y"
         if (!runFFmpeg(
                   cmd,
                   progressStart = 0.72f,
@@ -2535,7 +2692,7 @@ private suspend fun processVideos(
     } else {
         onStatus("Menempel audio final ke video...")
         val cmd = "-i \"${mainLooped.absolutePath}\" -i \"${audioFinal.absolutePath}\" " +
-            "-map 0:v:0 -map 1:a:0 -c:v copy -c:a aac -shortest \"${tempOutput.absolutePath}\" -y"
+            "-map 0:v:0 -map 1:a:0 -c:v copy -c:a aac -b:a $audioBitrateArg -movflags +faststart -shortest \"${tempOutput.absolutePath}\" -y"
         if (!runFFmpeg(
                   cmd,
                   progressStart = 0.72f,
