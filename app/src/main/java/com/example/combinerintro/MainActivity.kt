@@ -571,7 +571,7 @@ fun MainAppScreen() {
                                     .padding(horizontal = 8.dp, vertical = 2.dp)
                             ) {
                                 Text(
-                                    text = "BUILD 038",
+                                    text = "BUILD 039",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = AppYellow,
                                     fontWeight = FontWeight.Bold
@@ -2587,47 +2587,67 @@ private suspend fun processVideos(
     // Hitung durasi semua lagu agar progress bar selalu hidup (tidak terkunci di 0%)
     val songDurations = songFiles.map { getDurationSeconds(it) }
     val minSongDurSec = songDurations.minOrNull() ?: 0.0
-    val totalSongDurMs = (songDurations.sum() * 1000.0).toLong().coerceAtLeast(1L)
+    val totalSongDurSec = songDurations.sum().coerceAtLeast(0.5)
+    val totalSongDurMs = (totalSongDurSec * 1000.0).toLong().coerceAtLeast(1L)
     val useCrossfade = songFiles.size > 1 && crossfadeSec > 0 && minSongDurSec > (crossfadeSec * 2 + 1.0)
     val canStreamCopyAudio = !useCrossfade && !normalizeAudio
 
+    // Cek ekstensi asli semua file lagu agar container stream copy selalu cocok (hindari .mka yang sering kepotong!)
+    val songExts = songUriList.map { uri ->
+        getFileDisplayName(context, uri).substringAfterLast('.', "").lowercase(Locale.US)
+    }
+    val allMp3 = songExts.isNotEmpty() && songExts.all { it == "mp3" }
+    val allM4a = songExts.isNotEmpty() && songExts.all { it == "m4a" || it == "aac" }
+    val copyExt = when {
+        allMp3 -> "mp3"
+        allM4a -> "m4a"
+        else -> null
+    }
+
     val songGabungan: File = if (canStreamCopyAudio && songFiles.size == 1) {
-        onStatus("Menyiapkan 1 lagu (tanpa re-encode)...")
+        onStatus("Menyiapkan 1 lagu (${formatDuration(totalSongDurSec)})...")
         onProgress(0.22f)
         songFiles.first()
     } else {
-        val fastCopyTarget = File(cacheDir, "lagu_gabungan_copy.mka")
+        val fastCopyTarget = if (copyExt != null) File(cacheDir, "lagu_gabungan_copy.$copyExt") else null
         var copiedFast = false
-        if (canStreamCopyAudio) {
-            onStatus("Menggabungkan ${songFiles.size} lagu (stream copy cepat)...")
+        if (canStreamCopyAudio && fastCopyTarget != null) {
+            if (fastCopyTarget.exists()) fastCopyTarget.delete()
+            onStatus("Menggabungkan ${songFiles.size} lagu (${formatDuration(totalSongDurSec)}, stream copy)...")
             val songListFile = File(cacheDir, "song_concat_list.txt")
             songListFile.writeText(
                 songFiles.joinToString("\n") { "file '${it.absolutePath.replace("'", "'\\''")}'" }
             )
-            copiedFast = try {
+            val copyOk = try {
                 runFFmpeg(
                     "-f concat -safe 0 -i \"${songListFile.absolutePath}\" -vn -c:a copy -fflags +genpts -avoid_negative_ts make_zero \"${fastCopyTarget.absolutePath}\" -y",
                     progressStart = 0f,
                     progressEnd = 0.22f,
                     totalDurationMs = totalSongDurMs,
                     onProgress = onProgress
-                ) && fastCopyTarget.exists() && fastCopyTarget.length() > 1024L
+                )
             } catch (_: Exception) {
                 false
             }
+            if (copyOk && fastCopyTarget.exists() && fastCopyTarget.length() > 1024L) {
+                val actualCopyDur = getDurationSeconds(fastCopyTarget)
+                // WAJIB: hanya pakai hasil stream copy jika durasi aslinya >= 92% dari total semua lagu!
+                copiedFast = actualCopyDur >= totalSongDurSec * 0.92
+            }
         }
-        if (copiedFast) {
+        if (copiedFast && fastCopyTarget != null) {
             fastCopyTarget
         } else {
             val encodeAudioBitrate = if (quality == Quality.CBR_720P) "${cbrAudioKbps}k" else "192k"
             onStatus(
                 when {
-                    useCrossfade -> "Menggabungkan ${songFiles.size} lagu (crossfade ${crossfadeSec}d)..."
-                    canStreamCopyAudio -> "Format lagu berbeda, menggabungkan ulang ${songFiles.size} lagu..."
-                    else -> "Menggabungkan ${songFiles.size} lagu..."
+                    useCrossfade -> "Menggabungkan ${songFiles.size} lagu (${formatDuration(totalSongDurSec)}, crossfade ${crossfadeSec}d)..."
+                    canStreamCopyAudio -> "Menggabungkan ulang ${songFiles.size} lagu (${formatDuration(totalSongDurSec)})..."
+                    else -> "Menggabungkan ${songFiles.size} lagu (${formatDuration(totalSongDurSec)})..."
                 }
             )
             val reencodedAudio = File(cacheDir, "lagu_gabungan.m4a")
+            if (reencodedAudio.exists()) reencodedAudio.delete()
             val songInputsArgs = songFiles.joinToString(" ") { "-i \"${it.absolutePath}\"" }
             val audioChain = if (useCrossfade) {
                 val sb = StringBuilder()
@@ -2656,12 +2676,11 @@ private suspend fun processVideos(
     }
 
     val expectedSongDurSec = if (useCrossfade) {
-        (songDurations.sum() - (crossfadeSec * (songFiles.size - 1))).coerceAtLeast(0.5)
+        (totalSongDurSec - (crossfadeSec * (songFiles.size - 1))).coerceAtLeast(0.5)
     } else {
-        songDurations.sum().coerceAtLeast(0.5)
+        totalSongDurSec
     }
     val detectedDurLagu = getDurationSeconds(songGabungan)
-    // Jangan pernah biarkan durasi terpotong jadi 1 lagu saja saat MediaMetadataRetriever membaca .mka hasil stream copy
     val durLagu = if (detectedDurLagu >= expectedSongDurSec * 0.90) {
         detectedDurLagu
     } else {
