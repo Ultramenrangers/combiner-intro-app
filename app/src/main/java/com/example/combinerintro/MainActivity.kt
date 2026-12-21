@@ -571,7 +571,7 @@ fun MainAppScreen() {
                                     .padding(horizontal = 8.dp, vertical = 2.dp)
                             ) {
                                 Text(
-                                    text = "BUILD 037",
+                                    text = "BUILD 038",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = AppYellow,
                                     fontWeight = FontWeight.Bold
@@ -2606,7 +2606,7 @@ private suspend fun processVideos(
             )
             copiedFast = try {
                 runFFmpeg(
-                    "-f concat -safe 0 -i \"${songListFile.absolutePath}\" -vn -c:a copy \"${fastCopyTarget.absolutePath}\" -y",
+                    "-f concat -safe 0 -i \"${songListFile.absolutePath}\" -vn -c:a copy -fflags +genpts -avoid_negative_ts make_zero \"${fastCopyTarget.absolutePath}\" -y",
                     progressStart = 0f,
                     progressEnd = 0.22f,
                     totalDurationMs = totalSongDurMs,
@@ -2655,7 +2655,18 @@ private suspend fun processVideos(
         }
     }
 
-    val durLagu = getDurationSeconds(songGabungan).coerceAtLeast(0.5)
+    val expectedSongDurSec = if (useCrossfade) {
+        (songDurations.sum() - (crossfadeSec * (songFiles.size - 1))).coerceAtLeast(0.5)
+    } else {
+        songDurations.sum().coerceAtLeast(0.5)
+    }
+    val detectedDurLagu = getDurationSeconds(songGabungan)
+    // Jangan pernah biarkan durasi terpotong jadi 1 lagu saja saat MediaMetadataRetriever membaca .mka hasil stream copy
+    val durLagu = if (detectedDurLagu >= expectedSongDurSec * 0.90) {
+        detectedDurLagu
+    } else {
+        expectedSongDurSec
+    }.coerceAtLeast(0.5)
     val useFade = fadeInOutSec > 0 && durLagu > (fadeInOutSec * 2 + 1.0)
     val fadeOutStart = (durLagu - fadeInOutSec).coerceAtLeast(0.1)
 
