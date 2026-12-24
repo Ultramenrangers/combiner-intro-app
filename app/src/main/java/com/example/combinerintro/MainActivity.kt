@@ -14,6 +14,7 @@ import android.content.Context
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Bundle
+import android.provider.DocumentsContract
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -245,6 +246,42 @@ private fun videoEncodeArgs(
             "-preset veryfast -pix_fmt yuv420p"
     } else {
         "-c:v libx264 -crf ${quality.crf} -preset veryfast -pix_fmt yuv420p"
+    }
+}
+
+private fun buildRecentDocumentIntent(mimeTypes: Array<String>): Intent {
+    return Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+        addCategory(Intent.CATEGORY_OPENABLE)
+        type = if (mimeTypes.size == 1) mimeTypes[0] else "*/*"
+        if (mimeTypes.size > 1) {
+            putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes)
+        }
+        // Prioritaskan file lokal & arahkan DocumentsUI ke "Terbaru" agar tidak nyasar ke folder terakhir / Drive
+        putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            putExtra(
+                DocumentsContract.EXTRA_INITIAL_URI,
+                Uri.parse("content://com.android.documentsui.recents/root/recents")
+            )
+        }
+    }
+}
+
+private val DOWNLOADS_INITIAL_URI: Uri =
+    Uri.parse("content://com.android.externalstorage.documents/document/primary%3ADownload")
+
+private fun buildDownloadsDocumentIntent(mimeTypes: Array<String>): Intent {
+    return Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+        addCategory(Intent.CATEGORY_OPENABLE)
+        type = if (mimeTypes.size == 1) mimeTypes[0] else "*/*"
+        if (mimeTypes.size > 1) {
+            putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes)
+        }
+        // Prioritaskan file lokal & buka langsung folder Download
+        putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            putExtra(DocumentsContract.EXTRA_INITIAL_URI, DOWNLOADS_INITIAL_URI)
+        }
     }
 }
 
@@ -631,7 +668,7 @@ fun MainAppScreen() {
                                     .padding(horizontal = 8.dp, vertical = 2.dp)
                             ) {
                                 Text(
-                                    text = "BUILD 041",
+                                    text = "BUILD 043",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = AppYellow,
                                     fontWeight = FontWeight.Bold
@@ -762,7 +799,16 @@ fun CombinerScreen(state: CombinerUiState = remember { CombinerUiState() }) {
 
     val scope = rememberCoroutineScope()
 
-    val pickMain = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let { mainUri = it } }
+    val pickMain = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            result.data?.data?.let { uri ->
+                try {
+                    context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                } catch (_: Exception) {}
+                mainUri = uri
+            }
+        }
+    }
     val pickWatermark = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             try {
@@ -777,21 +823,24 @@ fun CombinerScreen(state: CombinerUiState = remember { CombinerUiState() }) {
         }
     }
     val pickPriorityAudio = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            try {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
-            } catch (_: Exception) {}
-            priorityAudioUri = uri
-            songUris = songUris.filter {
-                it != uri && getFileDisplayName(context, it) !=
-                    getFileDisplayName(context, uri)
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val uri = result.data?.data
+            if (uri != null) {
+                try {
+                    context.contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                } catch (_: Exception) {}
+                priorityAudioUri = uri
+                songUris = songUris.filter {
+                    it != uri && getFileDisplayName(context, it) !=
+                        getFileDisplayName(context, uri)
+                }
+                status = "Lagu prioritas dipilih"
             }
-            status = "Lagu prioritas dipilih"
         }
     }
 
@@ -927,7 +976,7 @@ fun CombinerScreen(state: CombinerUiState = remember { CombinerUiState() }) {
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Button(
-                onClick = { pickMain.launch(arrayOf("video/*")) },
+                onClick = { pickMain.launch(buildRecentDocumentIntent(arrayOf("video/*"))) },
                 shape = RoundedCornerShape(12.dp),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                 modifier = Modifier.weight(1f)
@@ -986,7 +1035,7 @@ SectionCard("Audio pengganti") {
             verticalAlignment = Alignment.CenterVertically
         ) {
             Button(
-                onClick = { pickPriorityAudio.launch(arrayOf("audio/*")) },
+                onClick = { pickPriorityAudio.launch(buildDownloadsDocumentIntent(arrayOf("audio/*"))) },
                 modifier = Modifier.weight(1f),
                 shape = RoundedCornerShape(12.dp)
             ) {
@@ -1021,7 +1070,7 @@ SectionCard("Audio pengganti") {
         )
 
         Button(
-            onClick = { pickSongFolder.launch(null) },
+            onClick = { pickSongFolder.launch(DOWNLOADS_INITIAL_URI) },
             modifier = Modifier.fillMaxWidth()
         ) {
             Text("📁 Pilih Folder Lagu")
@@ -3062,17 +3111,20 @@ fun LoopScreen(state: LoopUiState) {
     var dialogMessage by remember { mutableStateOf("") }
 
     val pickLoopMedia = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            try {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
-            } catch (_: Exception) {}
-            state.mediaUri = uri
-            state.mediaIsVideo = isVideoUri(context, uri)
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val uri = result.data?.data
+            if (uri != null) {
+                try {
+                    context.contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                } catch (_: Exception) {}
+                state.mediaUri = uri
+                state.mediaIsVideo = isVideoUri(context, uri)
+            }
         }
     }
 
@@ -3280,7 +3332,7 @@ fun LoopScreen(state: LoopUiState) {
                     ) {
                         Button(
                             onClick = {
-                                pickLoopMedia.launch(arrayOf("video/*", "audio/*"))
+                                pickLoopMedia.launch(buildRecentDocumentIntent(arrayOf("video/*", "audio/*")))
                             },
                             enabled = !isProcessing,
                             shape = RoundedCornerShape(50),
