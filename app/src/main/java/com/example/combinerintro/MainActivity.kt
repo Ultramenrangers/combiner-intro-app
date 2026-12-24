@@ -33,6 +33,9 @@ import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.VideoCameraBack
 
 import androidx.compose.runtime.*
@@ -246,7 +249,17 @@ private fun videoEncodeArgs(
 }
 
 @Composable
-fun SectionCard(title: String, content: @Composable ColumnScope.() -> Unit) {
+fun SectionCard(
+    title: String,
+    collapsible: Boolean = false,
+    initiallyExpanded: Boolean = true,
+    summaryText: String? = null,
+    summaryHighlight: Boolean = false,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    var expanded by remember(title, collapsible) {
+        mutableStateOf(if (collapsible) initiallyExpanded else true)
+    }
     val sectionIcon = when {
         title.contains("Video", ignoreCase = true) ->
             Icons.Default.VideoCameraBack
@@ -268,10 +281,15 @@ fun SectionCard(title: String, content: @Composable ColumnScope.() -> Unit) {
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(if (expanded) 10.dp else 0.dp)
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (collapsible) Modifier.clickable { expanded = !expanded }
+                        else Modifier
+                    ),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -299,11 +317,53 @@ fun SectionCard(title: String, content: @Composable ColumnScope.() -> Unit) {
                     text = title,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
-                    color = AppTextPrimary
+                    color = AppTextPrimary,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1
                 )
+                if (collapsible && !expanded && !summaryText.isNullOrBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (summaryHighlight) AppYellowDim else AppSurfaceElevated)
+                            .border(
+                                1.dp,
+                                if (summaryHighlight) AppYellow.copy(alpha = 0.5f) else AppBorder,
+                                RoundedCornerShape(8.dp)
+                            )
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                    ) {
+                        Text(
+                            text = summaryText,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (summaryHighlight) AppYellow else AppTextMuted,
+                            maxLines = 1
+                        )
+                    }
+                }
+                if (collapsible) {
+                    Icon(
+                        imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                        contentDescription = if (expanded) "Tutup" else "Buka",
+                        tint = AppYellow,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
             }
 
-            content()
+            if (collapsible) {
+                AnimatedVisibility(visible = expanded) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        content()
+                    }
+                }
+            } else {
+                content()
+            }
         }
     }
 }
@@ -571,7 +631,7 @@ fun MainAppScreen() {
                                     .padding(horizontal = 8.dp, vertical = 2.dp)
                             ) {
                                 Text(
-                                    text = "BUILD 039",
+                                    text = "BUILD 041",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = AppYellow,
                                     fontWeight = FontWeight.Bold
@@ -1326,7 +1386,13 @@ Column(
         )
     }
 
-    SectionCard("Spectrum Bass & Preview") {
+    SectionCard(
+        title = "Spectrum Bass & Preview",
+        collapsible = true,
+        initiallyExpanded = false,
+        summaryText = if (enableSpectrum) "Aktif" else "Off",
+        summaryHighlight = enableSpectrum
+    ) {
         Column(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -1528,7 +1594,13 @@ Column(
         }
     }
 
-    SectionCard("Watermark Logo & Teks") {
+    SectionCard(
+        title = "Watermark Logo & Teks",
+        collapsible = true,
+        initiallyExpanded = false,
+        summaryText = if (enableWatermark) "Aktif" else "Off",
+        summaryHighlight = enableWatermark
+    ) {
         Column(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -1649,7 +1721,13 @@ Column(
         }
     }
 
-    SectionCard("Preset Favorit") {
+    SectionCard(
+        title = "Preset Favorit",
+        collapsible = true,
+        initiallyExpanded = false,
+        summaryText = "${savedPresets.size} tersimpan",
+        summaryHighlight = savedPresets.isNotEmpty()
+    ) {
         Column(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -1796,7 +1874,19 @@ Column(
         }
     }
 
-    SectionCard("Pengaturan Export") {
+    val exportSummaryText = if (quality == Quality.CBR_720P) {
+        val k = cbrVideoKbpsText.toIntOrNull()?.coerceIn(300, 20000) ?: 2500
+        "CBR 720p · ${k}k"
+    } else {
+        quality.label
+    }
+    SectionCard(
+        title = "Pengaturan Export",
+        collapsible = true,
+        initiallyExpanded = false,
+        summaryText = exportSummaryText,
+        summaryHighlight = quality == Quality.CBR_720P
+    ) {
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -3600,26 +3690,6 @@ fun LoopScreen(state: LoopUiState) {
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Text(
-                text = "Nama file output",
-                style = MaterialTheme.typography.bodySmall,
-                color = AppTextMuted
-            )
-            OutlinedTextField(
-                value = state.outputName,
-                onValueChange = { state.outputName = it },
-                enabled = !isProcessing,
-                placeholder = { Text("otomatis jika kosong") },
-                singleLine = true,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth()
-            )
-            Text(
-                text = "Kosong = otomatis · .mp4 / .mp3",
-                style = MaterialTheme.typography.labelSmall,
-                color = Color(0xFF8A8A8E)
-            )
-            Spacer(modifier = Modifier.height(2.dp))
             Button(
                 onClick = { startLoopExport() },
                 enabled = canExport,
